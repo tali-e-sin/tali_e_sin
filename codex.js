@@ -501,8 +501,7 @@ function renderGlobalCodex() {
             <span>✍️ ${renderAuthorLink(entry.author_name || 'Хранитель', entry.author_id || '')}</span>
             <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
               <button type="button" class="btn" style="padding:0.25rem 0.65rem; font-size:0.8rem;" onclick="openEntryDiagram('${entry.id}')" title="Відкрити діаграми зв'язків">🌳</button>
-              <button type="button" class="btn" style="padding:0.25rem 0.65rem; font-size:0.8rem;" onclick="replyToCodexComment('${entry.id}', null)" title="Коментарі">💬 ${(entry.attributes?.tree_comments || []).length}</button>
-              ${renderCodexCommentTreeNodes(entry.attributes?.tree_comments || [], entry.id, null, 0)}
+              <button type="button" class="btn" style="padding:0.25rem 0.65rem; font-size:0.8rem;" onclick="PortalComments.openCommentsModal('codex', '${entry.id}')" title="Коментарі">💬 ${(entry.attributes?.tree_comments || []).length}</button>
               ${isOwner && entry.canon_status === 'community' ? `<button type="button" class="btn" style="padding:0.25rem 0.65rem; font-size:0.8rem;" onclick="proposeEntryCanon('${entry.id}')" title="Подати на узгодження як Канон">🏛️</button>` : ''}
               ${isAdmin && entry.canon_status !== 'official' ? `<button type="button" class="btn btn-primary" style="padding:0.25rem 0.65rem; font-size:0.8rem;" onclick="approveEntryCanon('${entry.id}')" title="Затвердити як Канон">✓ Канон</button>` : ''}
               ${canTip ? `<button type="button" class="btn" style="padding:0.25rem 0.65rem; font-size:0.8rem;" onclick="openTipModal('${escapeHtml(entry.author_id)}', '${escapeHtml(entry.author_name || 'Бард')}', 'Кодекс: ${escapeHtml(entry.title)}')">🎁</button>` : ''}
