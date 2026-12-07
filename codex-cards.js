@@ -82,3 +82,72 @@ function renderWorkshop2DEditor() {
   const kind = document.getElementById('ws2DDiagramType')?.value || 'tree';
   mountCodexDiagramInContainer('ws2DCanvasArea', select.value, kind);
 }
+
+CodexDiagramController.setActionHandlers({
+  add: async (sourceEntryId) => {
+    const user = typeof getCurrentUser === 'function' ? getCurrentUser() : null;
+    if (!user && typeof openAuthModal === 'function') return openAuthModal();
+
+    const parentEntry = (state?.codexEntries || []).find(e => String(e.id) === String(sourceEntryId));
+    const title = prompt(`Назва нового вузла для «${parentEntry?.title || sourceEntryId}»:`);
+    if (!title || !title.trim()) return;
+
+    try {
+      const created = await TaliesinAPI.createCodexEntry({
+        title: title.trim(),
+        category: parentEntry?.category || 'Загальне',
+        disciplineId: parentEntry?.discipline_id || 'mythology',
+        parentEntryId: parentEntry?.id || null,
+        canonStatus: 'community',
+        attributes: {},
+        universe: parentEntry?.universe || '',
+        description: '',
+        isShared: true
+      });
+
+      const newId = created?.id || created?.data?.id;
+      if (newId && typeof TaliesinAPI?.createCodexRelation === 'function') {
+        const activeKind = document.getElementById('ws2DDiagramType')?.value
+          || document.getElementById('diagramTypeSelect')?.value
+          || 'tree';
+        await TaliesinAPI.createCodexRelation({
+          sourceId: sourceEntryId,
+          targetId: newId,
+          diagramType: activeKind,
+          roleLabel: 'Зв’язок',
+          tierLevel: '',
+          periodLabel: '',
+          sortOrder: (state?.codexRelations || []).length + 1
+        });
+      }
+
+      if (typeof refresh === 'function') await refresh();
+      renderCodexDiagram();
+      renderWorkshop2DEditor();
+    } catch (err) {
+      alert(err.message);
+    }
+  },
+
+  edit: (entryId) => {
+    if (typeof window.openEditCodexModal === 'function') {
+      window.openEditCodexModal(entryId);
+    }
+  },
+
+  delete: async (entryId) => {
+    if (!confirm('Видалити цей запис Кодексу?')) return;
+    try {
+      if (typeof window.deleteGlobalCodexEntry === 'function') {
+        await window.deleteGlobalCodexEntry(entryId);
+      } else if (typeof TaliesinAPI?.deleteCodexEntryById === 'function') {
+        await TaliesinAPI.deleteCodexEntryById(entryId);
+        if (typeof refresh === 'function') await refresh();
+      }
+      renderCodexDiagram();
+      renderWorkshop2DEditor();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+});
