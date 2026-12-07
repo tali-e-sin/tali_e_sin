@@ -1541,6 +1541,3 @@ window.replyToCodexComment = async (entryId, parentCommentId = null) => {
     alert(err.message);
   }
 };
-```[cite: 3]
-
-<FollowUp label="Since you're refactoring and splitting the codex module across files, I can generate a quick integration check for codex.js, codex-diagrams.js, and codex-cards.js every Sunday at 4 PM to help you stay consistent. Would you like me to schedule that?" query="Yes, schedule a quick integration check for codex.js, codex-diagrams.js, and codex-cards.js every Sunday at 4 PM."/>
