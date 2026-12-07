@@ -683,975 +683,450 @@ window.openEditCodexModal = (entryId, returnBookId = null) => {
   };
 };
 
-// --- Візуалізатор діаграм (1D/2D Дерево, Перетини коренів, Шкала часу, Кола, Хронологія, Web) ---
-let ringsVisualSubmode = 'orbit';
-let treeVisualSubmode = '2d'; // '2d' | '1d'
-let treeLayoutAxis = 'generation'; // 'generation' | 'timeline_decades'
-let treeHighlightGenerations = true;
-let treeColorBranches = true;
-let compareRootIds = []; // Додаткові корені для порівняння та перетинів
-let secondaryRootsGenMode = 'all_first'; // 'all_first' | 'relative_to_main'
+// ============================================================================
+// 1. БАЗОВИЙ ШАР ДІАГРАМ: СТАН, МУЛЬТИ-ВИБІР, ПРЯМЕ РЕДАГУВАННЯ ТА LOD
+// ============================================================================
+const CodexDiagramCore = {
+  createSession({ nodes = [], edges = [], kind = 'tree', zoom = 1, panX = 0, panY = 0, showAllGenerations = true } = {}) {
+    return {
+      kind,
+      zoom,
+      panX,
+      panY,
+      showAllGenerations,
+      selectedIds: new Set(),
+      nodes: nodes.map((n, idx) => ({
+        ...n,
+        id: String(n.id),
+        x: Number.isFinite(Number(n.x)) ? Number(n.x) : 80 + (idx % 4) * 190,
+        y: Number.isFinite(Number(n.y)) ? Number(n.y) : 80 + Math.floor(idx / 4) * 120,
+        generation: Number.isFinite(Number(n.generation)) ? Number(n.generation) : 0,
+        importance: Number.isFinite(Number(n.importance)) ? Number(n.importance) : 1
+      })),
+      edges: edges.map(e => ({ ...e, source: String(e.source), target: String(e.target) }))
+    };
+  },
 
-const BRANCH_PALETTE = [
-  '#c5962c', '#2e8b57', '#2b6cb0', '#805ad5', '#c53030', '#0d9488', '#d97706'
-];
+  // Повертає вузли з урахуванням показу всіх поколінь і рівня деталізації (LOD)
+  getVisibleNodes(session) {
+    const z = session.zoom || 1;
+    return session.nodes.filter(node => {
+      // Якщо вимкнено "усі покоління" і задано ліміт глибини — обмежуємо, інакше показуємо всі
+      if (!session.showAllGenerations && Number.isFinite(session.maxGeneration) && node.generation > session.maxGeneration) {
+        return false;
+      }
+      // LOD: дрібні/другорядні елементи при сильному зменшенні ховаємо, щоб не створювати шуму
+      const imp = node.importance || 1;
+      if (z < 0.45 && imp < 2) return false;
+      if (z < 0.7 && imp < 1) return false;
+      return true;
+    });
+  },
 
-const GENERATION_TINTS = [
-  'rgba(197, 150, 44, 0.08)',
-  'rgba(46, 139, 87, 0.08)',
-  'rgba(43, 108, 176, 0.08)',
-  'rgba(128, 90, 213, 0.08)',
-  'rgba(13, 148, 136, 0.08)'
-];
+  // Чи показувати детальні підписи та службові бейджі при поточному масштабі
+  shouldShowDetails(session) {
+    return (session.zoom || 1) >= 0.65;
+  },
 
-const DECADE_TINTS = [
-  'rgba(59, 130, 246, 0.08)',
-  'rgba(16, 185, 129, 0.08)',
-  'rgba(245, 158, 11, 0.08)',
-  'rgba(168, 85, 247, 0.08)',
-  'rgba(236, 72, 153, 0.08)',
-  'rgba(20, 184, 166, 0.08)'
-];
+  toggleSelectNode(session, nodeId, additive = false) {
+    const id = String(nodeId);
+    if (!additive) {
+      session.selectedIds.clear();
+      session.selectedIds.add(id);
+      return;
+    }
+    if (session.selectedIds.has(id)) {
+      session.selectedIds.delete(id);
+    } else {
+      session.selectedIds.add(id);
+    }
+  },
 
-window.removeCompareRoot = (id) => {
-  compareRootIds = compareRootIds.filter(x => x !== id);
-  populateDiagramControls();
-  renderCodexDiagram();
+  selectNodes(session, ids = [], additive = false) {
+    if (!additive) session.selectedIds.clear();
+    ids.forEach(id => session.selectedIds.add(String(id)));
+  },
+
+  clearSelection(session) {
+    session.selectedIds.clear();
+  },
+
+  // Пряме переміщення одного або одразу кількох виділених вузлів
+  moveSelection(session, anchorNodeId, targetX, targetY) {
+    const anchor = session.nodes.find(n => n.id === String(anchorNodeId));
+    if (!anchor) return;
+
+    const dx = targetX - anchor.x;
+    const dy = targetY - anchor.y;
+    const movingIds = session.selectedIds.has(anchor.id) && session.selectedIds.size > 0
+      ? session.selectedIds
+      : new Set([anchor.id]);
+
+    session.nodes.forEach(node => {
+      if (movingIds.has(node.id)) {
+        node.x = Math.round(node.x + dx);
+        node.y = Math.round(node.y + dy);
+      }
+    });
+  },
+
+  // Збереження оновлених координат прямо в записи Кодексу
+  async persistPositions(session, onAfterSave) {
+    const byId = new Map(session.nodes.map(n => [n.id, n]));
+    const entries = state?.codexEntries || [];
+
+    for (const entry of entries) {
+      const updatedNode = byId.get(String(entry.id));
+      if (!updatedNode) continue;
+
+      const prevAttrs = (entry.attributes && typeof entry.attributes === 'object') ? entry.attributes : {};
+      const nextAttrs = {
+        ...prevAttrs,
+        diagram_x: updatedNode.x,
+        diagram_y: updatedNode.y
+      };
+
+      const changed = prevAttrs.diagram_x !== nextAttrs.diagram_x || prevAttrs.diagram_y !== nextAttrs.diagram_y;
+      if (changed && typeof TaliesinAPI?.updateCodexEntry === 'function') {
+        await TaliesinAPI.updateCodexEntry(entry.id, {
+          title: entry.title,
+          category: entry.category,
+          disciplineId: entry.discipline_id,
+          parentEntryId: entry.parent_entry_id,
+          attributes: nextAttrs,
+          universe: entry.universe,
+          description: entry.description,
+          isShared: entry.is_shared,
+          visualStyle: entry.visual_style,
+          isSystemPrimitive: entry.is_system_primitive
+        });
+      }
+    }
+
+    if (typeof onAfterSave === 'function') {
+      await onAfterSave();
+    }
+  }
 };
 
-function getAllowedDisciplineIdsForCurrentFilter() {
-  const discFilter = codexFilterState.disciplineId || 'all';
-  if (discFilter === 'all') return null; // Усі науки
-  const allowed = new Set([discFilter]);
-  if (codexFilterState.includeSubdisciplines) {
-    getSubdisciplinesOf(discFilter).forEach(sub => {
-      if (!codexFilterState.enabledSubIds || codexFilterState.enabledSubIds.has(sub.id)) {
-        allowed.add(sub.id);
-      }
-    });
-  }
-  return allowed;
-}
+// ============================================================================
+// 2. ШАР ПОКАЗУ ТА ПЕРЕТВОРЕНЬ ДІАГРАМ (ЛЕГКО РОЗШИРЮЄТЬСЯ НОВИМИ ВИДАМИ)
+// ============================================================================
+const CodexDiagramPresenter = {
+  renderers: new Map(),
 
-function getEntriesScopedByDiscipline() {
-  const entries = state?.codexEntries || [];
-  const allowed = getAllowedDisciplineIdsForCurrentFilter();
-  if (!allowed) return entries;
-  return entries.filter(e => allowed.has(e.discipline_id));
-}
+  registerKind(kind, rendererFn) {
+    this.renderers.set(kind, rendererFn);
+  },
 
-function extractNumericYear(entry, relations = []) {
-  const attrs = entry?.attributes || {};
-  for (const [k, v] of Object.entries(attrs)) {
-    if (/year|birth|date|era|рік|народж|дата|епоха/i.test(k)) {
-      const parsed = parseHistoricalYear(v);
-      if (parsed !== null) return parsed;
-    }
-  }
-  for (const v of Object.values(attrs)) {
-    const parsed = parseHistoricalYear(v);
-    if (parsed !== null) return parsed;
-  }
-  const inRel = relations.find(r => r.target_id === entry.id && r.period_label);
-  if (inRel) {
-    const parsed = parseHistoricalYear(inRel.period_label);
-    if (parsed !== null) return parsed;
-  }
-  return null;
-}
-
-function parseHistoricalYear(rawValue) {
-  if (rawValue === undefined || rawValue === null) return null;
-  const str = String(rawValue).trim();
-  if (!str) return null;
-
-  const isBce = /(до\s*н\.?\s*е\.?|bce|bc)\b/i.test(str);
-  const match = str.match(/-?\d{1,5}/);
-  if (!match) return null;
-
-  let num = Number(match[0]);
-  if (Number.isNaN(num)) return null;
-
-  if (isBce && num > 0) {
-    num = -num;
-  }
-  return num;
-}
-
-function formatHistoricalYear(year) {
-  if (year === null || year === undefined || Number.isNaN(Number(year))) return '';
-  const n = Number(year);
-  return n < 0 ? `${n} (${Math.abs(n)} до н.е.)` : `${n} р.`;
-}
-
-function extractEventStage(entry, relations = [], defaultOrder = 0) {
-  const attrs = entry?.attributes || {};
-  // 1. Шукаємо явне поле події/глави/етапу в атрибутах картки
-  for (const [k, v] of Object.entries(attrs)) {
-    if (/event|chapter|stage|act|plot|подія|глава|етап|акт|сюжет/i.test(k)) {
-      const text = String(v).trim();
-      if (text) {
-        const numMatch = text.match(/\d+/);
-        return {
-          order: numMatch ? Number(numMatch[0]) : defaultOrder,
-          label: text
-        };
-      }
-    }
-  }
-
-  // 2. Шукаємо вхідний зв'язок (period_label або sort_order)
-  const inRel = relations.find(r => r.target_id === entry.id && r.diagram_type === 'tree');
-  if (inRel) {
-    const rawLabel = String(inRel.period_label || '').trim();
-    const numMatch = rawLabel.match(/\d+/);
-    const ord = Number(inRel.sort_order) || (numMatch ? Number(numMatch[0]) : defaultOrder);
-    return {
-      order: ord,
-      label: rawLabel || `Етап ${ord}`
-    };
-  }
-
-  return {
-    order: defaultOrder,
-    label: `Подія ${defaultOrder}`
-  };
-}
-
-function getNodeFontClass(entry) {
-  const f = entry?.visual_style?.font || 'default';
-  if (f === 'serif') return 'node-font-serif';
-  if (f === 'mono') return 'node-font-mono';
-  if (f === 'display') return 'node-font-display';
-  return '';
-}
-
-function populateDiagramControls() {
-  const rootSelect = document.getElementById('diagramRootSelect');
-  const compareSelect = document.getElementById('diagramCompareSelect');
-  const pillsBox = document.getElementById('diagramComparePills');
-  if (!rootSelect || !state) return;
-
-  const scopedEntries = getEntriesScopedByDiscipline();
-  const prevRoot = rootSelect.value;
-
-  const optionsHtml = scopedEntries.map(e =>
-    `<option value="${e.id}">${e.canon_status === 'official' ? '🏛️ ' : '🪶 '}${escapeHtml(e.title)} (${escapeHtml(getDisciplineTitle(e))})</option>`
-  ).join('');
-
-  rootSelect.innerHTML = `<option value="">-- Основна коренева сутність (${scopedEntries.length}) --</option>` + optionsHtml;
-  if (prevRoot && scopedEntries.some(e => e.id === prevRoot)) {
-    rootSelect.value = prevRoot;
-  } else {
-    rootSelect.value = '';
-  }
-
-  // Очищаємо ті compareRootIds, яких немає в поточній науці або які збігаються з основним коренем
-  compareRootIds = compareRootIds.filter(id => id !== rootSelect.value && scopedEntries.some(e => e.id === id));
-
-  if (compareSelect) {
-    const availForCompare = scopedEntries.filter(e => e.id !== rootSelect.value && !compareRootIds.includes(e.id));
-    compareSelect.innerHTML = `<option value="">+ Порівняти з іншим деревом...</option>` +
-      availForCompare.map(e => `<option value="${e.id}">${escapeHtml(e.title)}</option>`).join('');
-  }
-
-  if (pillsBox) {
-    pillsBox.innerHTML = compareRootIds.map(cid => {
-      const ce = scopedEntries.find(x => x.id === cid);
-      if (!ce) return '';
-      return `
-        <span class="badge" style="display:inline-flex; align-items:center; gap:0.35rem; border:1px solid var(--accent);">
-          🌳 Порівняння: <strong>${escapeHtml(ce.title)}</strong>
-          <button type="button" style="background:none; border:none; color:var(--danger); cursor:pointer; font-weight:700;" onclick="removeCompareRoot('${ce.id}')">✕</button>
-        </span>
-      `;
-    }).join('');
-  }
-}
-
-document.getElementById('diagramCompareSelect')?.addEventListener('change', (e) => {
-  const val = e.target.value;
-  if (val && !compareRootIds.includes(val)) {
-    compareRootIds.push(val);
-    populateDiagramControls();
-    renderCodexDiagram();
-  }
-});
-
-// Універсальний рендерер 1D/2D дерева (працює і в Кодексі, і в 2D-редакторі Майстерні)
-function buildInteractiveTreeHtml({ canvas, rootIds, isEditable = false }) {
-  const entries = state.codexEntries || [];
-  const relations = state.codexRelations || [];
-  const mainRootId = rootIds[0];
-  const mainRoot = entries.find(e => e.id === mainRootId);
-  if (!mainRoot) return;
-
-  const getChildrenOf = (nodeId) => {
-    const relChildren = relations
-      .filter(r => r.source_id === nodeId && r.diagram_type === 'tree')
-      .map(r => ({ id: r.target_id, label: r.role_label || '', period: r.period_label || '', relId: r.id }));
-    const forkChildren = entries
-      .filter(e => e.parent_entry_id === nodeId)
-      .map(e => ({ id: e.id, label: 'Варіація', period: '', relId: null }));
-    return deduplicateList([...relChildren, ...forkChildren], c => c.id);
-  };
-
-  // Будуємо вузли та зв'язки з підтримкою перетину кількох коренів
-  const nodeMap = new Map(); // id -> { node, depth, branchIdx, parents: [], children: [], year }
-  const edgesList = [];
-
-  const traverseRoot = (rId, rootOrderIdx, initialDepth = 0) => {
-    const visitedLocal = new Set();
-    const walk = (nodeId, depth, branchIdx, parentId = null, roleLabel = '', period = '') => {
-      const node = entries.find(e => e.id === nodeId);
-      if (!node) return;
-
-      if (!nodeMap.has(nodeId)) {
-        nodeMap.set(nodeId, {
-          node,
-          depth,
-          branchIdx,
-          rootOrderIdx,
-          childrenIds: [],
-          year: extractNumericYear(node, relations),
-          eventStage: extractEventStage(node, relations, nodeMap.size + 1)
-        });
-      } else {
-        const existing = nodeMap.get(nodeId);
-        // Якщо вузол уже є (перетин!), беремо максимальну глибину покоління
-        if (depth > existing.depth) existing.depth = depth;
-      }
-
-      if (parentId) {
-        const edgeKey = `${parentId}->${nodeId}`;
-        if (!edgesList.some(e => e.key === edgeKey)) {
-          edgesList.push({ key: edgeKey, fromId: parentId, toId: nodeId, roleLabel, period, branchIdx });
-        }
-        const pObj = nodeMap.get(parentId);
-        if (pObj && !pObj.childrenIds.includes(nodeId)) {
-          pObj.childrenIds.push(nodeId);
-        }
-      }
-
-      if (visitedLocal.has(nodeId)) return;
-      visitedLocal.add(nodeId);
-
-      const kids = getChildrenOf(nodeId);
-      kids.forEach((ch, idx) => {
-        const nextBranch = parentId === null ? (rootOrderIdx * 3 + idx) : branchIdx;
-        walk(ch.id, depth + 1, nextBranch, nodeId, ch.label, ch.period);
-      });
-    };
-    walk(rId, initialDepth, rootOrderIdx * 3, null, '', '');
-  };
-
-  // Спочатку обходимо основний корінь
-  traverseRoot(mainRootId, 0, 0);
-
-  // Потім додаткові корені (з урахуванням налаштування поколінь при перетині)
-  rootIds.slice(1).forEach((secId, idx) => {
-    let startDepth = 0;
-    if (secondaryRootsGenMode === 'relative_to_main') {
-      // Шукаємо спільного нащадка, щоб вирівняти покоління відносно основного дерева
-      const secKids = getChildrenOf(secId);
-      const sharedKid = secKids.map(k => nodeMap.get(k.id)).find(Boolean);
-      if (sharedKid) {
-        startDepth = Math.max(0, sharedKid.depth - 1);
-      }
-    }
-    traverseRoot(secId, idx + 1, startDepth);
-  });
-
-  const getBranchColor = (branchIdx, customColor = '') => {
-    if (customColor) return customColor;
-    if (!treeColorBranches || branchIdx === null || branchIdx === undefined) return 'var(--accent)';
-    return BRANCH_PALETTE[branchIdx % BRANCH_PALETTE.length];
-  };
-
-  const getGenColor = (depth) => BRANCH_PALETTE[depth % BRANCH_PALETTE.length];
-
-  const getGenBg = (depth) => {
-    if (!treeHighlightGenerations) return 'transparent';
-    return GENERATION_TINTS[depth % GENERATION_TINTS.length];
-  };
-
-  const hasSecondaryRoots = rootIds.length > 1;
-
-  const NODE_SLOT_W = 210;
-  const LEVEL_H = 148;
-  const placedForWidth = new Set();
-
-  const measureSpan = (nodeId) => {
-    const item = nodeMap.get(nodeId);
-    if (!item || placedForWidth.has(nodeId)) return 0.5;
-    placedForWidth.add(nodeId);
-    const activeKids = item.childrenIds.filter(cid => !placedForWidth.has(cid));
-    if (!activeKids.length) {
-      item.leafSpan = 1;
-      return 1;
-    }
-    item.leafSpan = activeKids.reduce((sum, cid) => sum + measureSpan(cid), 0);
-    return item.leafSpan;
-  };
-
-  let totalLeaves = 0;
-  rootIds.forEach(rId => { totalLeaves += measureSpan(rId); });
-  totalLeaves = Math.max(1, totalLeaves);
-
-  const stageWidth = Math.max(660, totalLeaves * NODE_SLOT_W + 80);
-
-  const toolbarHtml = `
-    <div class="tree-controls-bar">
-      <div>
-        <h3 style="margin:0;">${isEditable ? '🛠️ 2D Конструктор дерева:' : '🌳 Дерево:'} ${escapeHtml(mainRoot.title)}${hasSecondaryRoots ? ` (+${rootIds.length - 1})` : ''}</h3>
-        <small class="subtitle">${isEditable ? 'Натискайте + (додати нащадка), ✏️ (стиль та батьки) або ✕ на картках' : 'Клікніть по вузлу для досьє'}</small>
-      </div>
-      <div class="tree-toggles">
-        ${!isEditable ? `
-          <div class="tabs" style="margin:0;">
-            <button type="button" class="tab-btn ${treeVisualSubmode === '2d' ? 'active' : ''}" onclick="setTreeSubmode('2d')">🕸️ 2D Граф</button>
-            <button type="button" class="tab-btn ${treeVisualSubmode === '1d' ? 'active' : ''}" onclick="setTreeSubmode('1d')">📋 1D Список</button>
-          </div>
-        ` : ''}
-        ${treeVisualSubmode === '2d' || isEditable ? `
-          <div class="tabs" style="margin:0;">
-            <button type="button" class="tab-btn ${treeLayoutAxis === 'generation' ? 'active' : ''}" onclick="setTreeLayoutAxis('generation')">🏛️ Покоління</button>
-            <button type="button" class="tab-btn ${treeLayoutAxis === 'timeline_decades' ? 'active' : ''}" onclick="setTreeLayoutAxis('timeline_decades')">⏳ Час (Декади)</button>
-            <button type="button" class="tab-btn ${treeLayoutAxis === 'events_plot' ? 'active' : ''}" onclick="setTreeLayoutAxis('events_plot')">📜 Шкала подій</button>
-          </div>
-        ` : ''}
-        <button type="button" class="btn ${treeHighlightGenerations ? 'btn-primary' : ''}" style="padding:0.32rem 0.7rem; font-size:0.78rem;" onclick="toggleTreeGenerations()">
-          🎨 Підсвітка
-        </button>
-        <button type="button" class="btn ${treeColorBranches ? 'btn-primary' : ''}" style="padding:0.32rem 0.7rem; font-size:0.78rem;" onclick="toggleTreeBranchColors()">
-          🌈 Гілки
-        </button>
-        ${renderGraphZoomToolbarHtml(stageWidth)}
-      </div>
-    </div>
-    ${hasSecondaryRoots ? `
-      <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-bottom:0.85rem; padding:0.55rem 0.8rem; background:var(--bg-subtle); border-radius:10px;">
-        <small class="subtitle"><strong>Покоління додаткових коренів:</strong></small>
-        <button type="button" class="btn ${secondaryRootsGenMode === 'all_first' ? 'btn-primary' : ''}" style="padding:0.22rem 0.6rem; font-size:0.78rem;" onclick="setSecondaryRootsGenMode('all_first')">👑 Усі корені — 1-ше покоління</button>
-        <button type="button" class="btn ${secondaryRootsGenMode === 'relative_to_main' ? 'btn-primary' : ''}" style="padding:0.22rem 0.6rem; font-size:0.78rem;" onclick="setSecondaryRootsGenMode('relative_to_main')">🔗 Рахувати від основного дерева</button>
-      </div>
-    ` : ''}
-  `;
-  // --- 1D Режим ---
-  if (!isEditable && treeVisualSubmode === '1d') {
-    const rendered1D = new Set();
-    const render1DNode = (nodeId, roleLabel = '') => {
-      const item = nodeMap.get(nodeId);
-      if (!item) return '';
-      const isDuplicateRef = rendered1D.has(nodeId);
-      rendered1D.add(nodeId);
-
-      const customColor = item.node.visual_style?.color || '';
-      const bColor = getBranchColor(item.branchIdx, customColor);
-      const gBg = getGenBg(item.depth);
-      const fontCls = getNodeFontClass(item.node);
-
-      return `
-        <div class="diagram-tree-node tree-1d-gen-bg" style="border-left: 3px solid ${bColor}; background:${gBg};">
-          <div class="diagram-node-card ${fontCls}" style="cursor:pointer; border-left: 4px solid ${bColor};" onclick="openCodexNodePreview('${item.node.id}')">
-            <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap;">
-              ${treeHighlightGenerations ? `<span class="gen-badge">Покоління ${item.depth + 1}</span>` : ''}
-              ${item.year !== null ? `<span class="badge">📅 ${item.year}</span>` : ''}
-              ${roleLabel ? `<span class="badge" style="color:${bColor};">${escapeHtml(roleLabel)}</span>` : ''}
-              ${isDuplicateRef ? `<span class="badge">🔗 Перетин ліній</span>` : ''}
-            </div>
-            <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap; margin-top:0.2rem;">
-              <strong>${escapeHtml(item.node.title)}</strong>
-              ${renderCanonBadge(item.node.canon_status)}
-            </div>
-            <small class="subtitle">${escapeHtml(getDisciplineTitle(item.node))}</small>
-          </div>
-          ${!isDuplicateRef ? item.childrenIds.map(cid => {
-            const edge = edgesList.find(e => e.fromId === nodeId && e.toId === cid);
-            return render1DNode(cid, edge?.roleLabel || '');
-          }).join('') : ''}
-        </div>
-      `;
-    };
-
-    canvas.innerHTML = `${toolbarHtml}${rootIds.map(rId => render1DNode(rId)).join('')}`;
-    return;
-  }
-
-  // --- 2D Граф (За поколіннями або за Шкалою часу з декадами) ---
-  const positioned = new Set();
-  const assignX = (nodeId, leftSlot) => {
-    const item = nodeMap.get(nodeId);
-    if (!item || positioned.has(nodeId)) return;
-    positioned.add(nodeId);
-
-    item.x = Math.round((leftSlot + (item.leafSpan || 1) / 2) * NODE_SLOT_W + 40);
-    let cursor = leftSlot;
-    item.childrenIds.forEach(cid => {
-      if (!positioned.has(cid)) {
-        const cItem = nodeMap.get(cid);
-        assignX(cid, cursor);
-        cursor += (cItem?.leafSpan || 1);
-      }
-    });
-  };
-
-  let rootCursor = 0;
-  rootIds.forEach(rId => {
-    const rItem = nodeMap.get(rId);
-    assignX(rId, rootCursor);
-    rootCursor += (rItem?.leafSpan || 1);
-  });
-
-  const allItems = [...nodeMap.values()];
-  let bandsHtml = '';
-  let stageHeight = 400;
-
-  if (treeLayoutAxis === 'events_plot') {
-    // Режим: Шкала подій (сюжетна лінія без прив'язки до календарних дат)
-    const sortedByEvent = [...allItems].sort((a, b) => {
-      const diff = (a.eventStage?.order || 0) - (b.eventStage?.order || 0);
-      return diff !== 0 ? diff : a.depth - b.depth;
+  // Автоматичне розкладання всіх поколінь з урахуванням глибини (щоб нічого не накладалося)
+  layoutAllGenerations(session, { colGap = 230, rowGap = 135, startX = 70, startY = 70 } = {}) {
+    const byGen = new Map();
+    session.nodes.forEach(n => {
+      const g = Number.isFinite(Number(n.generation)) ? Number(n.generation) : 0;
+      if (!byGen.has(g)) byGen.set(g, []);
+      byGen.get(g).push(n);
     });
 
-    const stages = [];
-    sortedByEvent.forEach(item => {
-      const lbl = item.eventStage?.label || `Подія ${stages.length + 1}`;
-      let st = stages.find(s => s.label === lbl);
-      if (!st) {
-        st = { label: lbl, items: [] };
-        stages.push(st);
-      }
-      st.items.push(item);
-    });
-
-    const stagesCount = Math.max(1, stages.length);
-    bandsHtml = stages.map((st, idx) => {
-      const top = idx * LEVEL_H;
-      const bg = treeHighlightGenerations ? DECADE_TINTS[idx % DECADE_TINTS.length] : 'transparent';
-      return `
-        <div class="tree-2d-gen-band" style="top:${top}px; height:${LEVEL_H}px; background:${bg};">
-          <span class="time-band-label">📜 ${escapeHtml(st.label)}</span>
-        </div>
-      `;
-    }).join('');
-
-    stages.forEach((st, idx) => {
-      st.items.forEach(item => {
-        item.y = idx * LEVEL_H + 32;
+    const sortedGens = [...byGen.keys()].sort((a, b) => a - b);
+    sortedGens.forEach((gen, genIdx) => {
+      const group = byGen.get(gen);
+      group.forEach((node, itemIdx) => {
+        node.x = startX + itemIdx * colGap;
+        node.y = startY + genIdx * rowGap;
       });
     });
+  },
 
-    stageHeight = stagesCount * LEVEL_H + 40;
-  } else if (treeLayoutAxis === 'timeline_decades') {
-    // Режим: Шкала часу з декадами на фоні, а покоління — кольором рамки картки
-    const years = allItems.map(i => i.year).filter(y => y !== null);
-    const minYear = years.length ? Math.min(...years) : 800;
-    const maxYear = years.length ? Math.max(...years) : minYear + 30;
-    const startDecade = Math.floor(minYear / 10) * 10;
-    const endDecade = Math.floor(maxYear / 10) * 10;
-    const decadesCount = Math.max(1, Math.floor((endDecade - startDecade) / 10) + 1);
+  // Підгонка масштабу так, щоб усі вузли помістилися у контейнер (кнопка ⛶)
+  fitToViewport(session, containerWidth = 900, containerHeight = 520, padding = 80) {
+    if (!session.nodes.length) {
+      session.zoom = 1;
+      session.panX = 0;
+      session.panY = 0;
+      return;
+    }
+    const xs = session.nodes.map(n => n.x);
+    const ys = session.nodes.map(n => n.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs) + 180;
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys) + 90;
 
-    bandsHtml = Array.from({ length: decadesCount }, (_, idx) => {
-      const decStart = startDecade + idx * 10;
-      const top = idx * LEVEL_H;
-      const bg = treeHighlightGenerations ? DECADE_TINTS[idx % DECADE_TINTS.length] : 'transparent';
-      return `
-        <div class="tree-2d-gen-band" style="top:${top}px; height:${LEVEL_H}px; background:${bg};">
-          <span class="time-band-label">⏳ ${decStart}–${decStart + 9} рр.</span>
-        </div>
-      `;
-    }).join('');
+    const spanW = Math.max(120, maxX - minX);
+    const spanH = Math.max(120, maxY - minY);
+    const scaleX = (containerWidth - padding) / spanW;
+    const scaleY = (containerHeight - padding) / spanH;
 
-    allItems.forEach(item => {
-      if (item.year !== null) {
-        const decIdx = Math.floor((item.year - startDecade) / 10);
-        const offsetInDecade = ((item.year - startDecade) % 10) / 10;
-        item.y = Math.round(decIdx * LEVEL_H + 24 + offsetInDecade * 48);
-      } else {
-        item.y = Math.min(decadesCount - 1, item.depth) * LEVEL_H + 34;
-      }
-    });
+    session.zoom = Math.max(0.3, Math.min(1.5, Number(Math.min(scaleX, scaleY).toFixed(2))));
+    session.panX = Math.round(padding / 2 - minX * session.zoom);
+    session.panY = Math.round(padding / 2 - minY * session.zoom);
+  },
 
-    stageHeight = decadesCount * LEVEL_H + 40;
-  } else {
-    // Класичний режим за поколіннями
-    const maxDepth = Math.max(0, ...allItems.map(i => i.depth));
-    bandsHtml = Array.from({ length: maxDepth + 1 }, (_, d) => {
-      const top = d * LEVEL_H;
-      const bg = getGenBg(d);
-      return `
-        <div class="tree-2d-gen-band" style="top:${top}px; height:${LEVEL_H}px; background:${bg};">
-          ${treeHighlightGenerations ? `<span class="tree-2d-gen-label">Покоління ${d + 1}</span>` : ''}
-        </div>
-      `;
-    }).join('');
-
-    allItems.forEach(item => {
-      item.y = item.depth * LEVEL_H + 28;
-    });
-
-    stageHeight = (maxDepth + 1) * LEVEL_H + 40;
-  }
-
-  const svgPathsHtml = edgesList.map(edge => {
-    const from = nodeMap.get(edge.fromId);
-    const to = nodeMap.get(edge.toId);
-    if (!from || !to) return '';
-    const x1 = from.x;
-    const y1 = from.y + 52;
-    const x2 = to.x;
-    const y2 = to.y;
-    const midY = Math.round((y1 + y2) / 2);
-    const color = getBranchColor(edge.branchIdx, to.node.visual_style?.color);
-    return `<path d="M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}" fill="none" stroke="${color}" stroke-width="2.4" stroke-opacity="0.88" />`;
-  }).join('');
-
-  const edgeTagsHtml = edgesList
-    .filter(e => e.roleLabel)
-    .map(edge => {
-      const from = nodeMap.get(edge.fromId);
-      const to = nodeMap.get(edge.toId);
-      if (!from || !to) return '';
-      const midX = Math.round((from.x + to.x) / 2);
-      const midY = Math.round((from.y + 52 + to.y) / 2);
-      const color = getBranchColor(edge.branchIdx, to.node.visual_style?.color);
-      return `<span class="tree-2d-edge-tag" style="left:${midX}px; top:${midY}px; border-color:${color}; color:${color};">${escapeHtml(edge.roleLabel)}</span>`;
-    }).join('');
-
-  const nodes2DHtml = allItems.map(item => {
-    const customColor = item.node.visual_style?.color || '';
-    const branchColor = getBranchColor(item.branchIdx, customColor);
-    const genColor = getGenColor(item.depth);
-    const fontCls = getNodeFontClass(item.node);
-
-    const isCustomAxis = treeLayoutAxis === 'timeline_decades' || treeLayoutAxis === 'events_plot';
-    const borderStyle = isCustomAxis
-      ? `border: 2.5px solid ${customColor || genColor};`
-      : `border-top: 4px solid ${branchColor};`;
+  renderToolbarHtml(session, containerId) {
+    const selCount = session.selectedIds.size;
+    const kinds = [...this.renderers.keys()];
 
     return `
-      <div class="tree-2d-node ${fontCls}" style="left:${item.x}px; top:${item.y}px; ${borderStyle}"
-        onclick="openCodexNodePreview('${item.node.id}')">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.25rem;">
-          <strong style="font-size:0.86rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(item.node.title)}</strong>
-          ${item.year !== null ? `<small class="subtitle" style="font-size:0.7rem;">${item.year}</small>` : (item.node.canon_status === 'official' ? '<span>🏛️</span>' : '')}
-        </div>
-        <small class="subtitle" style="display:block; font-size:0.73rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:0.15rem;">
-          ${isCustomAxis ? `Покоління ${item.depth + 1} · ` : ''}${escapeHtml(getDisciplineTitle(item.node))}
-        </small>
+      <div class="codex-diagram-toolbar" style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center; justify-content:space-between; margin-bottom:0.75rem; padding:0.55rem 0.75rem; border-radius:12px; background:var(--bg-subtle); border:1px solid var(--border);">
+        <div style="display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center;">
+          <label style="font-size:0.8rem; display:flex; align-items:center; gap:0.35rem;">
+            <span>Вид:</span>
+            <select class="input" style="padding:0.25rem 0.5rem; font-size:0.82rem;" onchange="CodexDiagramController.switchKind('${containerId}', this.value)">
+              ${kinds.map(k => `<option value="${k}" ${session.kind === k ? 'selected' : ''}>${escapeHtml(k)}</option>`).join('')}
+            </select>
+          </label>
 
-        ${isEditable ? `
-          <div class="node-2d-actions">
-            <button type="button" class="node-mini-action act-del" onclick="event.stopPropagation(); deleteNodeFrom2DEditor('${item.node.id}')" title="Видалити сутність">✕</button>
-            <button type="button" class="node-mini-action act-edit" onclick="event.stopPropagation(); openNode2DEditModal('${item.node.id}')" title="Редагувати колір, шрифт і батьків">✏️</button>
-            <button type="button" class="node-mini-action act-add" onclick="event.stopPropagation(); openNode2DAddChildModal('${item.node.id}')" title="Додати нащадка">+</button>
-          </div>
-        ` : ''}
+          <button type="button" class="btn ${session.showAllGenerations ? 'btn-primary' : ''}" style="padding:0.25rem 0.6rem; font-size:0.78rem;" onclick="CodexDiagramController.toggleAllGenerations('${containerId}')">
+            ${session.showAllGenerations ? '✓ Усі покоління' : 'Покоління: фільтр'}
+          </button>
+
+          <button type="button" class="btn" style="padding:0.25rem 0.6rem; font-size:0.78rem;" onclick="CodexDiagramController.autoLayout('${containerId}')">
+            ↕ Розкласти шари
+          </button>
+
+          <span class="badge">Обрано: ${selCount}</span>
+          ${selCount > 0 ? `<button type="button" class="btn" style="padding:0.2rem 0.5rem; font-size:0.76rem;" onclick="CodexDiagramController.clearSelection('${containerId}')">Зняти вибір</button>` : ''}
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
+          <button type="button" class="btn" style="padding:0.22rem 0.55rem; font-size:0.78rem;" onclick="CodexDiagramController.adjustZoom('${containerId}', -0.15)">−</button>
+          <span class="badge">${Math.round((session.zoom || 1) * 100)}%</span>
+          <button type="button" class="btn" style="padding:0.22rem 0.55rem; font-size:0.78rem;" onclick="CodexDiagramController.adjustZoom('${containerId}', 0.15)">+</button>
+          <button type="button" class="btn" style="padding:0.22rem 0.55rem; font-size:0.78rem;" onclick="CodexDiagramController.fit('${containerId}')" title="Вписати у вікно">⛶</button>
+          <button type="button" class="btn btn-primary" style="padding:0.25rem 0.65rem; font-size:0.78rem;" onclick="CodexDiagramController.savePositions('${containerId}')">💾 Зберегти позиції</button>
+        </div>
+      </div>
+    `;
+  },
+
+  render(containerId, session) {
+    const host = document.getElementById(containerId);
+    if (!host) return;
+
+    const renderer = this.renderers.get(session.kind) || this.renderers.values().next().value;
+    const bodyHtml = typeof renderer === 'function' ? renderer(session, containerId) : '';
+
+    host.innerHTML = `
+      ${this.renderToolbarHtml(session, containerId)}
+      <div class="codex-diagram-stage" style="position:relative; min-height:460px; overflow:auto; border:1px solid var(--border); border-radius:14px; background:var(--bg-surface);">
+        ${bodyHtml}
+      </div>
+    `;
+  }
+};
+
+// ============================================================================
+// 3. ЄДИНИЙ КОНТРОЛЕР ПРЯМОГО РЕДАГУВАННЯ ТА ПЕРЕКЛЮЧЕННЯ ДІАГРАМ
+// ============================================================================
+const CodexDiagramController = {
+  sessions: new Map(),
+  dragState: null,
+
+  mount(containerId, { nodes, edges, kind = 'tree' }) {
+    const session = CodexDiagramCore.createSession({ nodes, edges, kind, showAllGenerations: true });
+    CodexDiagramPresenter.layoutAllGenerations(session);
+    this.sessions.set(containerId, session);
+    CodexDiagramPresenter.render(containerId, session);
+    this.bindEvents(containerId);
+    return session;
+  },
+
+  switchKind(containerId, nextKind) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    session.kind = nextKind;
+    if (nextKind === 'tree') {
+      CodexDiagramPresenter.layoutAllGenerations(session);
+    }
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  toggleAllGenerations(containerId) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    session.showAllGenerations = !session.showAllGenerations;
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  autoLayout(containerId) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    CodexDiagramPresenter.layoutAllGenerations(session);
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  adjustZoom(containerId, delta) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    session.zoom = Math.max(0.3, Math.min(2.2, Number(((session.zoom || 1) + delta).toFixed(2))));
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  fit(containerId) {
+    const session = this.sessions.get(containerId);
+    const host = document.getElementById(containerId);
+    if (!session || !host) return;
+    CodexDiagramPresenter.fitToViewport(session, host.clientWidth || 900, 480);
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  clearSelection(containerId) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    CodexDiagramCore.clearSelection(session);
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  async savePositions(containerId) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    await CodexDiagramCore.persistPositions(session, async () => {
+      if (typeof refresh === 'function') await refresh();
+    });
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  bindEvents(containerId) {
+    const host = document.getElementById(containerId);
+    if (!host || host.dataset.diagramBound === '1') return;
+    host.dataset.diagramBound = '1';
+
+    host.addEventListener('mousedown', (e) => {
+      const nodeEl = e.target.closest('[data-diagram-node-id]');
+      if (!nodeEl) return;
+      const session = this.sessions.get(containerId);
+      if (!session) return;
+
+      const nodeId = nodeEl.getAttribute('data-diagram-node-id');
+      const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+      CodexDiagramCore.toggleSelectNode(session, nodeId, additive);
+
+      const node = session.nodes.find(n => n.id === String(nodeId));
+      if (node) {
+        this.dragState = {
+          containerId,
+          nodeId: node.id,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origX: node.x,
+          origY: node.y
+        };
+      }
+      CodexDiagramPresenter.render(containerId, session);
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!this.dragState) return;
+      const session = this.sessions.get(this.dragState.containerId);
+      if (!session) return;
+
+      const z = session.zoom || 1;
+      const dx = (e.clientX - this.dragState.startClientX) / z;
+      const dy = (e.clientY - this.dragState.startClientY) / z;
+      CodexDiagramCore.moveSelection(session, this.dragState.nodeId, this.dragState.origX + dx, this.dragState.origY + dy);
+      CodexDiagramPresenter.render(this.dragState.containerId, session);
+    });
+
+    window.addEventListener('mouseup', () => {
+      this.dragState = null;
+    });
+  }
+};
+
+// Дерево поколінь / ієрархія
+CodexDiagramPresenter.registerKind('tree', (session) => {
+  const visibleNodes = CodexDiagramCore.getVisibleNodes(session);
+  const visibleSet = new Set(visibleNodes.map(n => n.id));
+  const posMap = new Map(visibleNodes.map(n => [n.id, n]));
+  const showDetails = CodexDiagramCore.shouldShowDetails(session);
+
+  const lines = session.edges
+    .filter(e => visibleSet.has(e.source) && visibleSet.has(e.target))
+    .map(e => {
+      const a = posMap.get(e.source);
+      const b = posMap.get(e.target);
+      return `<line x1="${a.x + 80}" y1="${a.y + 26}" x2="${b.x + 80}" y2="${b.y + 26}" stroke="var(--accent)" stroke-width="2" opacity="0.7" />`;
+    }).join('');
+
+  const cards = visibleNodes.map(n => {
+    const isSel = session.selectedIds.has(n.id);
+    return `
+      <div data-diagram-node-id="${escapeHtml(n.id)}"
+           style="position:absolute; left:${n.x}px; top:${n.y}px; width:170px; padding:0.55rem 0.7rem; border-radius:12px; cursor:grab; user-select:none;
+                  background:var(--bg-subtle); border:2px solid ${isSel ? 'var(--accent)' : 'var(--border)'}; box-shadow:${isSel ? '0 0 0 3px rgba(197,150,44,0.22)' : 'none'};">
+        <div style="font-weight:700; font-size:0.86rem;">${escapeHtml(n.title || n.id)}</div>
+        ${showDetails ? `<div style="font-size:0.74rem; opacity:0.8; margin-top:0.2rem;">Покоління ${n.generation} · (${n.x}, ${n.y})</div>` : ''}
       </div>
     `;
   }).join('');
-  
-  canvas.innerHTML = `
-    ${toolbarHtml}
-    <div class="tree-2d-viewport">
-      <div style="width:${Math.round(stageWidth * codexGraphZoom)}px; height:${Math.round(stageHeight * codexGraphZoom)}px;">
-        <div class="tree-2d-stage" style="width:${stageWidth}px; height:${stageHeight}px; transform:scale(${codexGraphZoom}); transform-origin:top left;">
-          ${bandsHtml}
-          <svg class="tree-2d-svg" width="${stageWidth}" height="${stageHeight}" viewBox="0 0 ${stageWidth} ${stageHeight}">${svgPathsHtml}</svg>
-          ${edgeTagsHtml}
-          ${nodes2DHtml}
-        </div>
-      </div>
+
+  return `
+    <div style="position:relative; width:1800px; height:1200px; transform:translate(${session.panX}px, ${session.panY}px) scale(${session.zoom}); transform-origin:0 0;">
+      <svg width="1800" height="1200" style="position:absolute; inset:0; pointer-events:none;">${lines}</svg>
+      ${cards}
     </div>
   `;
-}
+});
 
-window.openCodexNodePreview = (entryId) => {
-  const entry = (state?.codexEntries || []).find(e => e.id === entryId);
-  if (!entry) return;
+// 2D-граф зв'язків (той самий рушій редагування і мультиселекту)
+CodexDiagramPresenter.registerKind('graph2d', (session) => {
+  const visibleNodes = CodexDiagramCore.getVisibleNodes(session);
+  const visibleSet = new Set(visibleNodes.map(n => n.id));
+  const posMap = new Map(visibleNodes.map(n => [n.id, n]));
+  const showDetails = CodexDiagramCore.shouldShowDetails(session);
 
-  const entries = state.codexEntries || [];
-  const relations = state.codexRelations || [];
-  const parentEntry = entry.parent_entry_id ? entries.find(p => p.id === entry.parent_entry_id) : null;
-  const universeTagsHtml = renderUniverseTags(entry.universe, false);
+  const lines = session.edges
+    .filter(e => visibleSet.has(e.source) && visibleSet.has(e.target))
+    .map(e => {
+      const a = posMap.get(e.source);
+      const b = posMap.get(e.target);
+      return `<line x1="${a.x + 24}" y1="${a.y + 24}" x2="${b.x + 24}" y2="${b.y + 24}" stroke="#4a7c9b" stroke-width="2" stroke-dasharray="4 3" />`;
+    }).join('');
 
-  const relatedList = relations
-    .filter(r => r.source_id === entry.id || r.target_id === entry.id)
-    .map(r => {
-      const isSource = r.source_id === entry.id;
-      const other = entries.find(e => e.id === (isSource ? r.target_id : r.source_id));
-      if (!other) return '';
-      const arrow = isSource ? '→' : '←';
-      const role = r.role_label ? ` (${escapeHtml(r.role_label)})` : '';
-      const period = r.period_label ? ` · ${escapeHtml(r.period_label)}` : '';
-      return `
-        <div class="chapter-item" style="flex-wrap:wrap;">
-          <span>${arrow} <strong>${escapeHtml(other.title)}</strong><small class="subtitle">${role}${period}</small></span>
-          <button type="button" class="btn" style="padding:0.2rem 0.6rem; font-size:0.8rem;" onclick="openCodexNodePreview('${other.id}')">Відкрити</button>
-        </div>
-      `;
-    })
-    .filter(Boolean)
-    .join('');
-
-  openModal(`
-    <div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center; padding-right:2rem;">
-      ${renderCanonBadge(entry.canon_status)}
-      <span class="badge">${escapeHtml(getDisciplineTitle(entry))}</span>
-    </div>
-    <h2 style="margin-top:0.55rem;">${escapeHtml(entry.title)}</h2>
-
-    ${window.readerReturnContext ? `
-      <div style="margin-bottom:0.75rem;">
-        <button type="button" class="btn btn-primary" style="font-size:0.84rem;" onclick="returnFromCodexPreview()">
-          ← Повернутися до читання
-        </button>
+  const nodesHtml = visibleNodes.map(n => {
+    const isSel = session.selectedIds.has(n.id);
+    return `
+      <div data-diagram-node-id="${escapeHtml(n.id)}"
+           style="position:absolute; left:${n.x}px; top:${n.y}px; min-width:48px; padding:0.45rem 0.65rem; border-radius:999px; cursor:grab; user-select:none; text-align:center;
+                  background:${isSel ? 'var(--accent)' : 'var(--bg-subtle)'}; color:${isSel ? '#fff' : 'inherit'}; border:2px solid var(--accent);">
+        <strong style="font-size:0.82rem;">${escapeHtml(n.title || n.id)}</strong>
+        ${showDetails ? `<div style="font-size:0.7rem; opacity:0.85;">G${n.generation}</div>` : ''}
       </div>
-    ` : ''}
+    `;
+  }).join('');
 
-    ${parentEntry ? `
-      <div style="margin-bottom:0.5rem;">
-        <button type="button" class="lineage-pill" onclick="openCodexNodePreview('${parentEntry.id}')">
-          🧬 Базується на: <strong>${escapeHtml(parentEntry.title)}</strong>
-        </button>
-      </div>
-    ` : ''}
-
-    ${universeTagsHtml ? `<div style="display:flex; gap:0.35rem; flex-wrap:wrap; margin-bottom:0.65rem;">${universeTagsHtml}</div>` : ''}
-
-    ${renderEntryAttributes(entry)}
-
-    ${entry.description ? `<div style="white-space:pre-line; margin:0.8rem 0 1.2rem; color:var(--text-main);">${escapeHtml(entry.description)}</div>` : ''}
-
-    <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:1.2rem;">
-      <button type="button" class="btn btn-primary" onclick="closeModal(); openEntryDiagram('${entry.id}')">🌳 Зробити центром діаграми</button>
-      <button type="button" class="btn" onclick="closeModal(); focusCodexEntry('${entry.id}')">📋 Показати в картках</button>
-    </div>
-
-    ${relatedList ? `
-      <hr style="margin:1rem 0; border-color:var(--border);" />
-      <h4>🔗 Пов'язані сутності</h4>
-      <div>${relatedList}</div>
-    ` : ''}
-  `);
-};
-
-window.returnFromCodexPreview = () => {
-  const ctx = window.readerReturnContext;
-  window.readerReturnContext = null;
-  if (!ctx) return closeModal();
-  if (ctx.type === 'chapter') {
-    readChapter(ctx.bookId, ctx.chapterId);
-  } else if (ctx.type === 'article') {
-    openArticle(ctx.articleId);
-  } else {
-    closeModal();
-  }
-};
-
-window.openEntryDiagram = (entryId) => {
-  switchCodexMode('diagrams');
-  const rootSelect = document.getElementById('diagramRootSelect');
-  if (rootSelect) {
-    if (![...rootSelect.options].some(o => o.value === entryId)) {
-      selectCodexDiscipline('all');
-      populateDiagramControls();
-    }
-    rootSelect.value = entryId;
-  }
-  renderCodexDiagram();
-};
-
-function refreshActiveTreeCanvases() {
-  renderCodexDiagram();
-  if (typeof wsCodexEditorMode !== 'undefined' && wsCodexEditorMode === '2d') {
-    renderWorkshop2DEditor();
-  }
-}
-
-window.setRingsSubmode = (mode) => { ringsVisualSubmode = mode; renderCodexDiagram(); };
-window.setTreeSubmode = (mode) => { treeVisualSubmode = mode; refreshActiveTreeCanvases(); };
-window.setTreeLayoutAxis = (axis) => { treeLayoutAxis = axis; refreshActiveTreeCanvases(); };
-window.setSecondaryRootsGenMode = (mode) => { secondaryRootsGenMode = mode; refreshActiveTreeCanvases(); };
-window.toggleTreeGenerations = () => { treeHighlightGenerations = !treeHighlightGenerations; refreshActiveTreeCanvases(); };
-window.toggleTreeBranchColors = () => { treeColorBranches = !treeColorBranches; refreshActiveTreeCanvases(); };
-
-let codexDiagramDimension = '2d';
-
-window.setCodexDiagramDimension = (dim) => {
-  codexDiagramDimension = dim;
-  document.getElementById('diagProj1DBtn')?.classList.toggle('active', dim === '1d');
-  document.getElementById('diagProj2DBtn')?.classList.toggle('active', dim === '2d');
-  document.getElementById('diagProj3DBtn')?.classList.toggle('active', dim === '3d');
-  if (dim === '1d') treeVisualSubmode = '1d';
-  if (dim === '2d') treeVisualSubmode = '2d';
-  renderCodexDiagram();
-};
-
-document.getElementById('diagProj1DBtn')?.addEventListener('click', () => setCodexDiagramDimension('1d'));
-document.getElementById('diagProj2DBtn')?.addEventListener('click', () => setCodexDiagramDimension('2d'));
-document.getElementById('diagProj3DBtn')?.addEventListener('click', () => setCodexDiagramDimension('3d'));
-
-function renderCodexDiagram() {
-  const canvas = document.getElementById('diagramCanvasArea');
-  if (!canvas || !state) return;
-
-  const type = document.getElementById('diagramTypeSelect')?.value || 'tree';
-  const rootId = document.getElementById('diagramRootSelect')?.value || '';
-  const entries = state.codexEntries || [];
-  const relations = state.codexRelations || [];
-
-  if (!rootId) {
-    canvas.innerHTML = '<p class="subtitle">Оберіть кореневу сутність у списку вище (або натисніть 🌳 на будь-якій картці Кодексу), щоб побудувати діаграму.</p>';
-    return;
-  }
-
-  const rootEntry = entries.find(e => e.id === rootId);
-  if (!rootEntry) return;
-
-  if (codexDiagramDimension === '3d' && typeof UniversalProjectionEngine !== 'undefined') {
-    const g3d = UniversalProjectionEngine.buildCodexEntityGraph3D(rootId, type);
-    UniversalProjectionEngine.renderInteractive3D({
-      container: canvas,
-      graph: g3d,
-      svgId: 'codexEntity3DSvg',
-      onNodeClickFn: 'openCodexNodePreview',
-      rerenderCall: 'renderCodexDiagram()'
-    });
-    return;
-  }
-
-  if (codexDiagramDimension === '1d' && type !== 'tree') {
-  const rels = relations.filter(r => r.source_id === rootId || r.target_id === rootId);
-  canvas.innerHTML = `
-    <h3>📜 1D Текстова проекція: ${escapeHtml(rootEntry.title)}</h3>
-    <div class="timeline-track" style="margin-top:1rem;">
-      ${rels.map(r => {
-        const isOut = r.source_id === rootId;
-        const other = entries.find(e => e.id === (isOut ? r.target_id : r.source_id));
-        if (!other) return '';
-        return `
-          <div class="timeline-step" style="cursor:pointer;" onclick="openCodexNodePreview('${other.id}')">
-            <span class="badge">${isOut ? '→ Вихідний' : '← Вхідний'}</span>
-            ${r.role_label ? `<span class="badge">${escapeHtml(r.role_label)}</span>` : ''}
-            ${r.period_label ? `<span class="badge">${escapeHtml(r.period_label)}</span>` : ''}
-            <strong style="display:block; margin-top:0.3rem;">${escapeHtml(other.title)}</strong>
-          </div>
-        `;
-      }).join('') || '<p class="subtitle">Зв’язків для цієї сутності поки немає.</p>'}
+  return `
+    <div style="position:relative; width:1800px; height:1200px; transform:translate(${session.panX}px, ${session.panY}px) scale(${session.zoom}); transform-origin:0 0;">
+      <svg width="1800" height="1200" style="position:absolute; inset:0; pointer-events:none;">${lines}</svg>
+      ${nodesHtml}
     </div>
   `;
-  return;
-}
+});
 
-  // 1. Дерево / Порівняння родів / Шкала часу
-  if (type === 'tree') {
-    buildInteractiveTreeHtml({
-      canvas,
-      rootIds: [rootId, ...compareRootIds],
-      isEditable: false
-    });
-    return;
-  }
+// Сюжетна проєкція (осі / сцени / покоління подій)
+CodexDiagramPresenter.registerKind('story_split', (session) => {
+  const visibleNodes = CodexDiagramCore.getVisibleNodes(session);
+  const showDetails = CodexDiagramCore.shouldShowDetails(session);
 
-  // 2. Концентричні кола / Соціальна піраміда
-  if (type === 'rings') {
-    const orgRels = relations.filter(r => r.source_id === rootId && r.diagram_type === 'rings');
-    if (!orgRels.length) {
-      canvas.innerHTML = `<p class="subtitle">Для «${escapeHtml(rootEntry.title)}» ще не додано рівнів організації. Додайте зв'язки типу «Кола / Піраміда» у Майстерні.</p>`;
-      return;
-    }
-
-    const tiers = {};
-    orgRels.forEach(r => {
-      const lvl = Number(r.tier_level) || 1;
-      if (!tiers[lvl]) tiers[lvl] = [];
-      tiers[lvl].push(r);
-    });
-    const sortedLevels = Object.keys(tiers).map(Number).sort((a, b) => a - b);
-
-    const switcherHtml = `
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem; margin-bottom:1rem;">
-        <div>
-          <h3 style="margin:0;">🎯 Структура: ${escapeHtml(rootEntry.title)}</h3>
-          <small class="subtitle">Від внутрішнього ядра (Рівень 1) до зовнішнього кола клієнтів і союзників</small>
-        </div>
-        <div class="tabs" style="margin:0;">
-          <button type="button" class="tab-btn ${ringsVisualSubmode === 'orbit' ? 'active' : ''}" onclick="setRingsSubmode('orbit')">⭕ Кола</button>
-          <button type="button" class="tab-btn ${ringsVisualSubmode === 'pyramid' ? 'active' : ''}" onclick="setRingsSubmode('pyramid')">🔺 Піраміда</button>
-        </div>
+  const items = visibleNodes.map(n => {
+    const isSel = session.selectedIds.has(n.id);
+    return `
+      <div data-diagram-node-id="${escapeHtml(n.id)}"
+           style="position:absolute; left:${n.x}px; top:${n.y}px; width:195px; padding:0.6rem 0.75rem; border-left:4px solid ${isSel ? '#d97706' : 'var(--accent)'}; border-radius:8px; cursor:grab; user-select:none;
+                  background:var(--bg-subtle); border-top:1px solid var(--border); border-right:1px solid var(--border); border-bottom:1px solid var(--border);">
+        <div style="font-size:0.72rem; text-transform:uppercase; opacity:0.75;">Шар / Покоління ${n.generation}</div>
+        <div style="font-weight:700; font-size:0.86rem; margin-top:0.15rem;">${escapeHtml(n.title || n.id)}</div>
+        ${showDetails && n.category ? `<div style="font-size:0.75rem; margin-top:0.2rem;">${escapeHtml(n.category)}</div>` : ''}
       </div>
     `;
+  }).join('');
 
-    if (ringsVisualSubmode === 'orbit') {
-      const ringCount = sortedLevels.length;
-      const minRadius = 95;
-      const maxRadius = 230;
-      const step = ringCount > 1 ? (maxRadius - minRadius) / (ringCount - 1) : 0;
-
-      const circlesSvg = sortedLevels.map((_, idx) => {
-        const r = minRadius + idx * step;
-        return `<circle cx="270" cy="270" r="${r}" class="orbit-ring-circle" />`;
-      }).join('');
-
-      const nodesHtml = sortedLevels.map((lvl, idx) => {
-        const r = minRadius + idx * step;
-        const members = tiers[lvl];
-        return members.map((rel, mIdx) => {
-          const member = entries.find(e => e.id === rel.target_id);
-          if (!member) return '';
-          const angle = ((2 * Math.PI) / members.length) * mIdx - Math.PI / 2 + idx * 0.45;
-          const leftPct = ((270 + r * Math.cos(angle)) / 540) * 100;
-          const topPct = ((270 + r * Math.sin(angle)) / 540) * 100;
-          const label = rel.role_label ? `${member.title} · ${rel.role_label}` : member.title;
-          return `
-            <button type="button" class="orbit-node-btn" style="left:${leftPct.toFixed(1)}%; top:${topPct.toFixed(1)}%;"
-              onclick="openCodexNodePreview('${member.id}')" title="Рівень ${lvl}: ${escapeHtml(label)}">
-              ${escapeHtml(member.title)}
-            </button>
-          `;
-        }).join('');
-      }).join('');
-
-      const legendHtml = sortedLevels.map(lvl => {
-        const tierLabel = tiers[lvl][0]?.role_label || `Рівень ${lvl}`;
-        return `<span class="badge">Кільце ${lvl}: ${escapeHtml(tierLabel)} (${tiers[lvl].length})</span>`;
-      }).join('');
-
-      canvas.innerHTML = `
-        ${switcherHtml}
-        <div class="orbit-view-wrap">
-          <div style="display:flex; gap:0.4rem; flex-wrap:wrap; justify-content:center;">${legendHtml}</div>
-          <div class="orbit-svg-box">
-            <svg viewBox="0 0 540 540">${circlesSvg}</svg>
-            <button type="button" class="orbit-center-pill" onclick="openCodexNodePreview('${rootEntry.id}')">${escapeHtml(rootEntry.title)}</button>
-            ${nodesHtml}
-          </div>
-        </div>
-      `;
-      return;
-    }
-
-    canvas.innerHTML = `
-      ${switcherHtml}
-      ${sortedLevels.map((lvl, idx) => {
-        const widthPct = Math.min(100, 48 + idx * 14);
-        const tierLabel = tiers[lvl][0]?.role_label || `Рівень ${lvl}`;
-        return `
-          <div class="pyramid-tier" style="max-width:${widthPct}%;">
-            <div class="pyramid-tier-header">Рівень ${lvl} · ${escapeHtml(tierLabel)}</div>
-            <div class="pyramid-members">
-              ${tiers[lvl].map(r => {
-                const member = entries.find(e => e.id === r.target_id);
-                return member
-                  ? `<button type="button" class="btn" onclick="openCodexNodePreview('${member.id}')">${escapeHtml(member.title)}${r.role_label ? ` (${escapeHtml(r.role_label)})` : ''}</button>`
-                  : '';
-              }).join('')}
-            </div>
-          </div>
-        `;
-      }).join('')}
-    `;
-    return;
-  }
-
-  // 3. Хронологія володіння
-  if (type === 'timeline') {
-    const timeRels = relations
-      .filter(r => r.source_id === rootId && r.diagram_type === 'timeline')
-      .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-
-    if (!timeRels.length) {
-      canvas.innerHTML = `<p class="subtitle">Для «${escapeHtml(rootEntry.title)}» ще не зафіксовано хронології. Додайте зв'язки типу «Хронологія» у Майстерні.</p>`;
-      return;
-    }
-
-    canvas.innerHTML = `
-      <h3>⏳ Хронологія володіння / історії: ${escapeHtml(rootEntry.title)}</h3>
-      <div class="timeline-track" style="margin-top:1rem;">
-        ${timeRels.map(r => {
-          const holder = entries.find(e => e.id === r.target_id);
-          return `
-            <div class="timeline-step" style="${holder ? 'cursor:pointer;' : ''}" ${holder ? `onclick="openCodexNodePreview('${holder.id}')"` : ''}>
-              ${r.period_label ? `<span class="badge">${escapeHtml(r.period_label)}</span>` : ''}
-              <div style="margin-top:0.35rem;">
-                <strong>${holder ? escapeHtml(holder.title) : 'Невідомий власник'}</strong>
-                ${r.role_label ? ` — <span class="subtitle">${escapeHtml(r.role_label)}</span>` : ''}
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-    return;
-  }
-
-  // 4. Мережа зв'язків 360° (Web)
-  if (type === 'web') {
-    const incoming = [];
-    const outgoing = [];
-
-    if (rootEntry.parent_entry_id) {
-      const proto = entries.find(e => e.id === rootEntry.parent_entry_id);
-      if (proto) incoming.push({ entry: proto, label: '🧬 Взято за основу', period: '' });
-    }
-    entries.filter(e => e.parent_entry_id === rootId).forEach(fork => {
-      outgoing.push({ entry: fork, label: '🌿 Варіація у світі', period: '' });
-    });
-
-    relations.forEach(r => {
-      if (r.target_id === rootId) {
-        const src = entries.find(e => e.id === r.source_id);
-        if (src) incoming.push({ entry: src, label: r.role_label || r.diagram_type, period: r.period_label });
-      }
-      if (r.source_id === rootId) {
-        const tgt = entries.find(e => e.id === r.target_id);
-        if (tgt) outgoing.push({ entry: tgt, label: r.role_label || r.diagram_type, period: r.period_label });
-      }
-    });
-
-    const renderEdgeCard = (item, direction) => `
-      <div class="web-edge-card" onclick="openCodexNodePreview('${item.entry.id}')">
-        <div style="display:flex; justify-content:space-between; gap:0.4rem; align-items:center; flex-wrap:wrap;">
-          <span class="badge">${direction} ${escapeHtml(item.label)}</span>
-          ${item.period ? `<small class="subtitle">${escapeHtml(item.period)}</small>` : ''}
-        </div>
-        <strong style="display:block; margin-top:0.35rem;">${escapeHtml(item.entry.title)}</strong>
-        <small class="subtitle">${escapeHtml(getDisciplineTitle(item.entry))}</small>
-      </div>
-    `;
-
-    canvas.innerHTML = `
-      <h3>🕸️ Мережа зв'язків навколо: ${escapeHtml(rootEntry.title)}</h3>
-      <p class="subtitle">Усі вхідні джерела (зліва) та вихідні зв'язки (справа)</p>
-      <div class="web-graph-grid">
-        <div class="web-column">
-          ${incoming.length
-            ? incoming.map(i => renderEdgeCard(i, '←')).join('')
-            : '<p class="subtitle" style="text-align:center;">Вхідних зв’язків немає</p>'}
-        </div>
-
-        <div class="web-hub-card" style="cursor:pointer;" onclick="openCodexNodePreview('${rootEntry.id}')">
-          ${renderCanonBadge(rootEntry.canon_status)}
-          <h3 style="margin:0.4rem 0 0.2rem;">${escapeHtml(rootEntry.title)}</h3>
-          <small class="subtitle">${escapeHtml(getDisciplineTitle(rootEntry))}</small>
-        </div>
-
-        <div class="web-column">
-          ${outgoing.length
-            ? outgoing.map(o => renderEdgeCard(o, '→')).join('')
-            : '<p class="subtitle" style="text-align:center;">Вихідних зв’язків немає</p>'}
-        </div>
-      </div>
-    `;
-  }
-}
-
-document.getElementById('diagramTypeSelect')?.addEventListener('change', renderCodexDiagram);
-document.getElementById('diagramRootSelect')?.addEventListener('change', () => {
-  populateDiagramControls();
-  renderCodexDiagram();
+  return `
+    <div style="position:relative; width:1800px; height:1200px; transform:translate(${session.panX}px, ${session.panY}px) scale(${session.zoom}); transform-origin:0 0;">
+      ${items}
+    </div>
+  `;
 });
 
 // --- Майстерня: Перемикач 1D Форми / 2D Візуальний редактор дерева ---
