@@ -583,7 +583,6 @@ function renderArticles() {
               ${isFav ? '★ В обраному' : '🔖 В обране'}
             </button>
             <button type="button" class="btn" onclick="UniversalProjectionEngine.openWorkMapModal('article', '${art.id}', '3d')" title="Відкрити 1D/2D/3D атлас статті">🧊 Атлас</button>
-            <button type="button" class="btn" style="padding:0.25rem 0.7rem; font-size:0.8rem;" onclick="PortalComments.openCommentsModal('book', '${book.id}')" title="Коментарі до книги">💬 ${(book.comments || JSON.parse(localStorage.getItem('taliesin_book_comments_' + book.id) || '[]')).length}</button>
             ${canEditArticle(art, user) ? `<button class="btn" onclick="openEditArticleModal('${art.id}')">✏️ Редагувати</button>` : ''}
           </div>
         </div>
@@ -859,14 +858,17 @@ function renderBooks() {
           <h3 style="margin-top:0.5rem;">${book.title}</h3>
           <div class="meta-row" style="margin-bottom:0.6rem;">
             <span>✍️ ${renderAuthorLink(book.author, book.author_id)}</span>
-            <div class="icon-stats-group">
-              <button type="button" class="icon-stat-btn ${ratingInfo.hasRatings ? 'active' : ''}" onclick="openBookReviewsModal('${book.id}')" title="Оцінити книгу">
-                ${ratingInfo.hasRatings ? '⭐' : '☆'} <span>${ratingInfo.avg}</span>
-              </button>
-              <button type="button" class="icon-stat-btn" onclick="openBookReviewsModal('${book.id}', true)" title="Відгуки читачів">
-                💬 <span>${ratingInfo.count}</span>
-              </button>
-            </div>
+              <div class="icon-stats-group">
+                <button type="button" class="icon-stat-btn ${ratingInfo.hasRatings ? 'active' : ''}" onclick="openBookReviewsModal('${book.id}')" title="Оцінити книгу">
+                  ${ratingInfo.hasRatings ? '⭐' : '☆'} <span>${ratingInfo.avg}</span>
+                </button>
+                <button type="button" class="icon-stat-btn" onclick="PortalComments.openCommentsModal('book', '${book.id}')" title="Коментарі до книги">
+                  💬 <span>${(book.comments || JSON.parse(localStorage.getItem('taliesin_book_comments_' + book.id) || '[]')).length}</span>
+                </button>
+                <button type="button" class="icon-stat-btn" onclick="openBookReviewsModal('${book.id}', true)" title="Відгуки читачів">
+                  📝 <span>${ratingInfo.count}</span>
+                </button>
+              </div>
           </div>
           <p>${book.description}</p>
           ${lastChap ? `
