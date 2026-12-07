@@ -249,124 +249,88 @@ const CodexDiagramPresenter = {
 };
 
 // ============================================================================
-// КОНТРОЛЕР ПОДІЙ: ПРЯМЕ РЕДАГУВАННЯ, МУЛЬТИ-ВИБІР ТА СИНХРОНІЗАЦІЯ
+// ХЕЛПЕР КНОПОК ДІЙ НА КАРТКАХ ВУЗЛІВ (+, ✏️, ✕)
 // ============================================================================
-const CodexDiagramController = {
-  sessions: new Map(),
-  dragState: null,
+function renderNodeActionButtonsHtml(nodeId) {
+  const safeId = escapeHtml(String(nodeId));
+  return `
+    <div class="diagram-node-actions"
+         onmousedown="event.stopPropagation();"
+         style="display:inline-flex; gap:0.22rem; align-items:center; margin-left:0.35rem;">
+      <button type="button"
+              title="Додати пов'язаний вузол"
+              onmousedown="event.stopPropagation();"
+              onclick="event.stopPropagation(); CodexDiagramController.triggerNodeAction('add', '${safeId}')"
+              style="padding:0.05rem 0.34rem; font-size:0.72rem; line-height:1.2; border-radius:6px; border:1px solid var(--border); background:var(--bg-surface); color:inherit; cursor:pointer;">+</button>
+      <button type="button"
+              title="Редагувати картку"
+              onmousedown="event.stopPropagation();"
+              onclick="event.stopPropagation(); CodexDiagramController.triggerNodeAction('edit', '${safeId}')"
+              style="padding:0.05rem 0.34rem; font-size:0.72rem; line-height:1.2; border-radius:6px; border:1px solid var(--border); background:var(--bg-surface); color:inherit; cursor:pointer;">✏️</button>
+      <button type="button"
+              title="Видалити або відв'язати вузол"
+              onmousedown="event.stopPropagation();"
+              onclick="event.stopPropagation(); CodexDiagramController.triggerNodeAction('delete', '${safeId}')"
+              style="padding:0.05rem 0.34rem; font-size:0.72rem; line-height:1.2; border-radius:6px; border:1px solid var(--border); background:var(--bg-surface); color:#e55353; cursor:pointer;">✕</button>
+    </div>
+  `;
+}
 
-  mount(containerId, { nodes, edges, kind = 'tree' }) {
-    const resolvedKind = DiagramRegistry.items.has(kind) ? kind : 'tree';
-    const session = CodexDiagramCore.createSession({ nodes, edges, kind: resolvedKind, showAllGenerations: true });
-    CodexDiagramPresenter.layoutAllGenerations(session);
-    this.sessions.set(containerId, session);
-    CodexDiagramPresenter.render(containerId, session);
-    this.bindEvents(containerId);
-    return session;
-  },
+// ============================================================================
+// РОЗКЛАДКА ПО КОЛАХ / ОРБІТАХ ДЛЯ ВИДУ `rings`
+// ============================================================================
+CodexDiagramPresenter.layoutRings = function layoutRings(session, { centerX = 520, centerY = 340, ringStep = 145 } = {}) {
+  if (!session.nodes.length) return;
 
-  switchKind(containerId, nextKind) {
-    const session = this.sessions.get(containerId);
-    if (!session) return;
-    session.kind = nextKind;
-    DiagramRegistry.syncSelectors(nextKind);
-    if (nextKind === 'tree') {
-      CodexDiagramPresenter.layoutAllGenerations(session);
+  const byGen = new Map();
+  session.nodes.forEach((n, idx) => {
+    const g = Number.isFinite(Number(n.generation)) ? Math.max(0, Number(n.generation)) : 0;
+    if (!byGen.has(g)) byGen.set(g, []);
+    byGen.get(g).push({ node: n, idx });
+  });
+
+  const sortedGens = [...byGen.keys()].sort((a, b) => a - b);
+  sortedGens.forEach((gen, ringIdx) => {
+    const group = byGen.get(gen);
+    if (ringIdx === 0 && group.length === 1) {
+      group[0].node.x = centerX - 65;
+      group[0].node.y = centerY - 28;
+      return;
     }
-    CodexDiagramPresenter.render(containerId, session);
-  },
 
-  toggleAllGenerations(containerId) {
-    const session = this.sessions.get(containerId);
-    if (!session) return;
-    session.showAllGenerations = !session.showAllGenerations;
-    CodexDiagramPresenter.render(containerId, session);
-  },
-
-  autoLayout(containerId) {
-    const session = this.sessions.get(containerId);
-    if (!session) return;
-    CodexDiagramPresenter.layoutAllGenerations(session);
-    CodexDiagramPresenter.render(containerId, session);
-  },
-
-  adjustZoom(containerId, delta) {
-    const session = this.sessions.get(containerId);
-    if (!session) return;
-    session.zoom = Math.max(0.3, Math.min(2.2, Number(((session.zoom || 1) + delta).toFixed(2))));
-    CodexDiagramPresenter.render(containerId, session);
-  },
-
-  fit(containerId) {
-    const session = this.sessions.get(containerId);
-    const host = document.getElementById(containerId);
-    if (!session || !host) return;
-    CodexDiagramPresenter.fitToViewport(session, host.clientWidth || 900, 480);
-    CodexDiagramPresenter.render(containerId, session);
-  },
-
-  clearSelection(containerId) {
-    const session = this.sessions.get(containerId);
-    if (!session) return;
-    CodexDiagramCore.clearSelection(session);
-    CodexDiagramPresenter.render(containerId, session);
-  },
-
-  async savePositions(containerId) {
-    const session = this.sessions.get(containerId);
-    if (!session) return;
-    await CodexDiagramCore.persistPositions(session, async () => {
-      if (typeof refresh === 'function') await refresh();
+    const radius = Math.max(95, (ringIdx + (sortedGens[0] === 0 && byGen.get(sortedGens[0]).length === 1 ? 1 : 0.7)) * ringStep);
+    const count = group.length;
+    group.forEach(({ node }, i) => {
+      const angle = (2 * Math.PI * i) / count - Math.PI / 2;
+      node.x = Math.round(centerX + radius * Math.cos(angle) - 65);
+      node.y = Math.round(centerY + radius * Math.sin(angle) - 28);
     });
-    CodexDiagramPresenter.render(containerId, session);
-  },
+  });
+};
 
-  bindEvents(containerId) {
-    const host = document.getElementById(containerId);
-    if (!host || host.dataset.diagramBound === '1') return;
-    host.dataset.diagramBound = '1';
+// Додай у CodexDiagramController обробку дій +, ✏️, ✕ та розкладку при перемиканні на 'rings':
+CodexDiagramController.actionHandlers = {
+  add: null,
+  edit: null,
+  delete: null
+};
 
-    host.addEventListener('mousedown', (e) => {
-      const nodeEl = e.target.closest('[data-diagram-node-id]');
-      if (!nodeEl) return;
-      const session = this.sessions.get(containerId);
-      if (!session) return;
+CodexDiagramController.setActionHandlers = function setActionHandlers(handlers = {}) {
+  this.actionHandlers = {
+    ...this.actionHandlers,
+    ...handlers
+  };
+};
 
-      const nodeId = nodeEl.getAttribute('data-diagram-node-id');
-      const additive = e.shiftKey || e.metaKey || e.ctrlKey;
-      CodexDiagramCore.toggleSelectNode(session, nodeId, additive);
-
-      const node = session.nodes.find(n => n.id === String(nodeId));
-      if (node) {
-        this.dragState = {
-          containerId,
-          nodeId: node.id,
-          startClientX: e.clientX,
-          startClientY: e.clientY,
-          origX: node.x,
-          origY: node.y
-        };
-      }
-      CodexDiagramPresenter.render(containerId, session);
-    });
-
-    window.addEventListener('mousemove', (e) => {
-      if (!this.dragState) return;
-      const session = this.sessions.get(this.dragState.containerId);
-      if (!session) return;
-
-      const z = session.zoom || 1;
-      const dx = (e.clientX - this.dragState.startClientX) / z;
-      const dy = (e.clientY - this.dragState.startClientY) / z;
-      CodexDiagramCore.moveSelection(session, this.dragState.nodeId, this.dragState.origX + dx, this.dragState.origY + dy);
-      CodexDiagramPresenter.render(this.dragState.containerId, session);
-    });
-
-    window.addEventListener('mouseup', () => {
-      this.dragState = null;
-    });
+CodexDiagramController.triggerNodeAction = function triggerNodeAction(actionName, nodeId) {
+  const handler = this.actionHandlers?.[actionName];
+  if (typeof handler === 'function') {
+    handler(nodeId);
   }
 };
+
+// У switchKind та mount викликай CodexDiagramPresenter.layoutRings(session), якщо session.kind === 'rings',
+// а для інших видів — CodexDiagramPresenter.layoutAllGenerations(session).
 
 // ============================================================================
 // ЗАРЕЄСТРОВАНІ ВИДИ ДІАГРАМ
@@ -382,17 +346,20 @@ CodexDiagramPresenter.registerKind('tree', '🌳 Дерево поколінь',
     .map(e => {
       const a = posMap.get(e.source);
       const b = posMap.get(e.target);
-      return `<line x1="${a.x + 85}" y1="${a.y + 28}" x2="${b.x + 85}" y2="${b.y + 28}" stroke="var(--accent)" stroke-width="2" opacity="0.75" />`;
+      return `<line x1="${a.x + 95}" y1="${a.y + 28}" x2="${b.x + 95}" y2="${b.y + 28}" stroke="var(--accent)" stroke-width="2" opacity="0.75" />`;
     }).join('');
 
   const cards = visibleNodes.map(n => {
     const isSel = session.selectedIds.has(n.id);
     return `
       <div data-diagram-node-id="${escapeHtml(n.id)}"
-           style="position:absolute; left:${n.x}px; top:${n.y}px; width:175px; padding:0.55rem 0.7rem; border-radius:12px; cursor:grab; user-select:none;
+           style="position:absolute; left:${n.x}px; top:${n.y}px; width:195px; padding:0.55rem 0.65rem; border-radius:12px; cursor:grab; user-select:none;
                   background:var(--bg-subtle); border:2px solid ${isSel ? 'var(--accent)' : 'var(--border)'}; box-shadow:${isSel ? '0 0 0 3px rgba(197,150,44,0.22)' : 'none'};">
-        <div style="font-weight:700; font-size:0.86rem;">${escapeHtml(n.title || n.id)}</div>
-        ${showDetails ? `<div style="font-size:0.74rem; opacity:0.8; margin-top:0.2rem;">Покоління ${n.generation} · (${n.x}, ${n.y})</div>` : ''}
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.25rem;">
+          <span style="font-weight:700; font-size:0.84rem; word-break:break-word;">${escapeHtml(n.title || n.id)}</span>
+          ${renderNodeActionButtonsHtml(n.id)}
+        </div>
+        ${showDetails ? `<div style="font-size:0.74rem; opacity:0.8; margin-top:0.25rem;">Покоління ${n.generation} · (${n.x}, ${n.y})</div>` : ''}
       </div>
     `;
   }).join('');
@@ -405,6 +372,56 @@ CodexDiagramPresenter.registerKind('tree', '🌳 Дерево поколінь',
   `;
 });
 
+CodexDiagramPresenter.registerKind('rings', '🎯 Кола / Ієрархія', (session) => {
+  const visibleNodes = CodexDiagramCore.getVisibleNodes(session);
+  const visibleSet = new Set(visibleNodes.map(n => n.id));
+  const posMap = new Map(visibleNodes.map(n => [n.id, n]));
+  const cx = 520;
+  const cy = 340;
+  const ringStep = 145;
+
+  const gens = [...new Set(visibleNodes.map(n => Number(n.generation) || 0))].sort((a, b) => a - b);
+  const ringCircles = gens.map((g, idx) => {
+    const r = Math.max(95, (idx + (gens[0] === 0 && visibleNodes.filter(n => (Number(n.generation) || 0) === 0).length === 1 ? 1 : 0.7)) * ringStep);
+    return `
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(46, 139, 87, 0.35)" stroke-width="1.8" stroke-dasharray="6 5" />
+      <text x="${cx + 8}" y="${cy - r + 14}" fill="rgba(160, 178, 198, 0.75)" font-size="11">Рівень ${g + 1}</text>
+    `;
+  }).join('');
+
+  const lines = session.edges
+    .filter(e => visibleSet.has(e.source) && visibleSet.has(e.target))
+    .map(e => {
+      const a = posMap.get(e.source);
+      const b = posMap.get(e.target);
+      return `<line x1="${a.x + 65}" y1="${a.y + 28}" x2="${b.x + 65}" y2="${b.y + 28}" stroke="#2e8b57" stroke-width="1.8" opacity="0.7" />`;
+    }).join('');
+
+  const items = visibleNodes.map(n => {
+    const isSel = session.selectedIds.has(n.id);
+    return `
+      <div data-diagram-node-id="${escapeHtml(n.id)}"
+           style="position:absolute; left:${n.x}px; top:${n.y}px; min-width:130px; max-width:180px; padding:0.45rem 0.6rem; border-radius:999px; cursor:grab; user-select:none;
+                  background:var(--bg-subtle); border:2px solid ${isSel ? 'var(--accent)' : '#2e8b57'}; box-shadow:${isSel ? '0 0 0 3px rgba(197,150,44,0.22)' : 'none'};">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.2rem;">
+          <strong style="font-size:0.8rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(n.title || n.id)}</strong>
+          ${renderNodeActionButtonsHtml(n.id)}
+        </div>
+        <div style="font-size:0.68rem; opacity:0.75; text-align:center;">Рівень ${(Number(n.generation) || 0) + 1}</div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div style="position:relative; width:1800px; height:1200px; transform:translate(${session.panX}px, ${session.panY}px) scale(${session.zoom}); transform-origin:0 0;">
+      <svg width="1800" height="1200" style="position:absolute; inset:0; pointer-events:none;">
+        ${ringCircles}
+        ${lines}
+      </svg>
+      ${items}
+    </div>
+  `;
+});
 CodexDiagramPresenter.registerKind('graph2d', '🕸️ 2D Граф зв’язків', (session) => {
   const visibleNodes = CodexDiagramCore.getVisibleNodes(session);
   const visibleSet = new Set(visibleNodes.map(n => n.id));
@@ -476,27 +493,6 @@ CodexDiagramPresenter.registerKind('timeline', '⏳ Хронологія', (sess
         <span class="badge">${escapeHtml(n.period || `Етап ${n.generation + 1}`)}</span>
         <div style="font-weight:700; font-size:0.85rem; margin-top:0.25rem;">${escapeHtml(n.title || n.id)}</div>
         ${showDetails && n.role ? `<div style="font-size:0.74rem; opacity:0.8;">${escapeHtml(n.role)}</div>` : ''}
-      </div>
-    `;
-  }).join('');
-
-  return `
-    <div style="position:relative; width:1800px; height:1200px; transform:translate(${session.panX}px, ${session.panY}px) scale(${session.zoom}); transform-origin:0 0;">
-      ${items}
-    </div>
-  `;
-});
-
-CodexDiagramPresenter.registerKind('rings', '🎯 Кола / Ієрархія', (session) => {
-  const visibleNodes = CodexDiagramCore.getVisibleNodes(session);
-  const items = visibleNodes.map(n => {
-    const isSel = session.selectedIds.has(n.id);
-    return `
-      <div data-diagram-node-id="${escapeHtml(n.id)}"
-           style="position:absolute; left:${n.x}px; top:${n.y}px; padding:0.5rem 0.8rem; border-radius:14px; cursor:grab; user-select:none;
-                  background:var(--bg-subtle); border:2px solid ${isSel ? 'var(--accent)' : '#2e8b57'};">
-        <strong style="font-size:0.84rem;">${escapeHtml(n.title || n.id)}</strong>
-        <div style="font-size:0.72rem; opacity:0.75;">Рівень ${n.generation + 1}</div>
       </div>
     `;
   }).join('');
