@@ -277,35 +277,65 @@ function renderNodeActionButtonsHtml(nodeId) {
 }
 
 // ============================================================================
-// РОЗКЛАДКА ПО КОЛАХ / ОРБІТАХ ДЛЯ ВИДУ `rings`
+// РОЗКЛАДКА ПО КОЛАХ (`rings`) ТА ХРОНОЛОГІЇ (`timeline`)
 // ============================================================================
-CodexDiagramPresenter.layoutRings = function layoutRings(session, { centerX = 520, centerY = 340, ringStep = 145 } = {}) {
+CodexDiagramPresenter.layoutRings = function layoutRings(session, { centerX = 650, centerY = 480, ringStep = 135 } = {}) {
   if (!session.nodes.length) return;
 
   const byGen = new Map();
-  session.nodes.forEach((n, idx) => {
+  session.nodes.forEach((n) => {
     const g = Number.isFinite(Number(n.generation)) ? Math.max(0, Number(n.generation)) : 0;
     if (!byGen.has(g)) byGen.set(g, []);
-    byGen.get(g).push({ node: n, idx });
+    byGen.get(g).push(n);
   });
 
   const sortedGens = [...byGen.keys()].sort((a, b) => a - b);
+  const hasSingleRoot = sortedGens.length > 0 && byGen.get(sortedGens[0]).length === 1;
+
   sortedGens.forEach((gen, ringIdx) => {
     const group = byGen.get(gen);
-    if (ringIdx === 0 && group.length === 1) {
-      group[0].node.x = centerX - 65;
-      group[0].node.y = centerY - 28;
+    if (ringIdx === 0 && hasSingleRoot) {
+      group[0].node ? (group[0].node.x = centerX - 75, group[0].node.y = centerY - 26)
+                     : (group[0].x = centerX - 75, group[0].y = centerY - 26);
       return;
     }
 
-    const radius = Math.max(95, (ringIdx + (sortedGens[0] === 0 && byGen.get(sortedGens[0]).length === 1 ? 1 : 0.7)) * ringStep);
+    const radius = Math.max(105, (ringIdx + (hasSingleRoot ? 1 : 0.75)) * ringStep);
     const count = group.length;
-    group.forEach(({ node }, i) => {
+    group.forEach((node, i) => {
       const angle = (2 * Math.PI * i) / count - Math.PI / 2;
-      node.x = Math.round(centerX + radius * Math.cos(angle) - 65);
-      node.y = Math.round(centerY + radius * Math.sin(angle) - 28);
+      node.x = Math.round(centerX + radius * Math.cos(angle) - 75);
+      node.y = Math.round(centerY + radius * Math.sin(angle) - 26);
     });
   });
+};
+
+CodexDiagramPresenter.layoutTimeline = function layoutTimeline(session, { startX = 90, startY = 220, stepX = 240, rowGap = 130 } = {}) {
+  if (!session.nodes.length) return;
+
+  const ordered = [...session.nodes].sort((a, b) => {
+    const ga = Number(a.generation) || 0;
+    const gb = Number(b.generation) || 0;
+    if (ga !== gb) return ga - gb;
+    return String(a.period || a.title || '').localeCompare(String(b.period || b.title || ''));
+  });
+
+  ordered.forEach((node, idx) => {
+    const lane = idx % 2 === 0 ? -1 : 1;
+    node.x = startX + idx * stepX;
+    node.y = startY + lane * rowGap;
+  });
+};
+
+// Онови _applyKindLayout у CodexDiagramController:
+CodexDiagramController._applyKindLayout = function _applyKindLayout(session) {
+  if (session.kind === 'rings' && typeof CodexDiagramPresenter.layoutRings === 'function') {
+    CodexDiagramPresenter.layoutRings(session);
+  } else if (session.kind === 'timeline' && typeof CodexDiagramPresenter.layoutTimeline === 'function') {
+    CodexDiagramPresenter.layoutTimeline(session);
+  } else {
+    CodexDiagramPresenter.layoutAllGenerations(session);
+  }
 };
 
 // ============================================================================
@@ -497,16 +527,19 @@ CodexDiagramPresenter.registerKind('rings', '🎯 Кола / Ієрархія', 
   const visibleNodes = CodexDiagramCore.getVisibleNodes(session);
   const visibleSet = new Set(visibleNodes.map(n => n.id));
   const posMap = new Map(visibleNodes.map(n => [n.id, n]));
-  const cx = 520;
-  const cy = 340;
-  const ringStep = 145;
+  const cx = 650;
+  const cy = 480;
+  const ringStep = 135;
 
   const gens = [...new Set(visibleNodes.map(n => Number(n.generation) || 0))].sort((a, b) => a - b);
+  const hasSingleRoot = gens.length > 0 && visibleNodes.filter(n => (Number(n.generation) || 0) === gens[0]).length === 1;
+
   const ringCircles = gens.map((g, idx) => {
-    const r = Math.max(95, (idx + (gens[0] === 0 && visibleNodes.filter(n => (Number(n.generation) || 0) === 0).length === 1 ? 1 : 0.7)) * ringStep);
+    if (idx === 0 && hasSingleRoot) return '';
+    const r = Math.max(105, (idx + (hasSingleRoot ? 1 : 0.75)) * ringStep);
     return `
-      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(46, 139, 87, 0.35)" stroke-width="1.8" stroke-dasharray="6 5" />
-      <text x="${cx + 8}" y="${cy - r + 14}" fill="rgba(160, 178, 198, 0.75)" font-size="11">Рівень ${g + 1}</text>
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(46, 139, 87, 0.42)" stroke-width="1.8" stroke-dasharray="6 5" />
+      <text x="${cx + 8}" y="${cy - r + 15}" fill="rgba(180, 200, 220, 0.85)" font-size="11">Рівень ${g + 1}</text>
     `;
   }).join('');
 
@@ -515,20 +548,26 @@ CodexDiagramPresenter.registerKind('rings', '🎯 Кола / Ієрархія', 
     .map(e => {
       const a = posMap.get(e.source);
       const b = posMap.get(e.target);
-      return `<line x1="${a.x + 65}" y1="${a.y + 28}" x2="${b.x + 65}" y2="${b.y + 28}" stroke="#2e8b57" stroke-width="1.8" opacity="0.7" />`;
+      const x1 = a.x + 75, y1 = a.y + 26;
+      const x2 = b.x + 75, y2 = b.y + 26;
+      return `
+        <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#2e8b57" stroke-width="1.8" opacity="0.72" />
+        <circle cx="${x1}" cy="${y1}" r="4" fill="#c5962c" />
+        <circle cx="${x2}" cy="${y2}" r="4" fill="#2e8b57" />
+      `;
     }).join('');
 
   const items = visibleNodes.map(n => {
     const isSel = session.selectedIds.has(n.id);
     return `
       <div data-diagram-node-id="${escapeHtml(n.id)}"
-           style="position:absolute; left:${n.x}px; top:${n.y}px; min-width:130px; max-width:180px; padding:0.45rem 0.6rem; border-radius:999px; cursor:grab; user-select:none;
-                  background:var(--bg-subtle); border:2px solid ${isSel ? 'var(--accent)' : '#2e8b57'}; box-shadow:${isSel ? '0 0 0 3px rgba(197,150,44,0.22)' : 'none'};">
+           style="position:absolute; left:${n.x}px; top:${n.y}px; width:155px; padding:0.45rem 0.65rem; border-radius:999px; cursor:grab; user-select:none;
+                  background:var(--bg-subtle); border:2px solid ${isSel ? 'var(--accent)' : '#2e8b57'}; box-shadow:${isSel ? '0 0 0 3px rgba(197,150,44,0.25)' : 'none'};">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:0.2rem;">
-          <strong style="font-size:0.8rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(n.title || n.id)}</strong>
+          <strong style="font-size:0.78rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(n.title || n.id)}</strong>
           ${renderNodeActionButtonsHtml(n.id)}
         </div>
-        <div style="font-size:0.68rem; opacity:0.75; text-align:center;">Рівень ${(Number(n.generation) || 0) + 1}</div>
+        <div style="font-size:0.68rem; opacity:0.78; text-align:center;">Рівень ${(Number(n.generation) || 0) + 1}</div>
       </div>
     `;
   }).join('');
@@ -543,6 +582,61 @@ CodexDiagramPresenter.registerKind('rings', '🎯 Кола / Ієрархія', 
     </div>
   `;
 });
+
+CodexDiagramPresenter.registerKind('timeline', '⏳ Хронологія', (session) => {
+  const visibleNodes = CodexDiagramCore.getVisibleNodes(session);
+  const visibleSet = new Set(visibleNodes.map(n => n.id));
+  const posMap = new Map(visibleNodes.map(n => [n.id, n]));
+  const showDetails = CodexDiagramCore.shouldShowDetails(session);
+  const axisY = 246;
+  const maxX = Math.max(1200, ...visibleNodes.map(n => n.x + 260));
+
+  const ticks = visibleNodes.map((n, idx) => {
+    const cx = n.x + 95;
+    const cy = n.y + 32;
+    return `
+      <line x1="${cx}" y1="${axisY}" x2="${cx}" y2="${cy}" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="4 3" />
+      <circle cx="${cx}" cy="${axisY}" r="6" fill="var(--accent)" stroke="var(--bg-surface)" stroke-width="2" />
+      <text x="${cx}" y="${axisY + (idx % 2 === 0 ? 20 : -12)}" text-anchor="middle" fill="rgba(190, 205, 220, 0.85)" font-size="11">${escapeHtml(n.period || `Етап ${(Number(n.generation) || 0) + 1}`)}</text>
+    `;
+  }).join('');
+
+  const links = session.edges
+    .filter(e => visibleSet.has(e.source) && visibleSet.has(e.target))
+    .map(e => {
+      const a = posMap.get(e.source);
+      const b = posMap.get(e.target);
+      return `<line x1="${a.x + 95}" y1="${a.y + 32}" x2="${b.x + 95}" y2="${b.y + 32}" stroke="rgba(197, 150, 44, 0.55)" stroke-width="1.5" />`;
+    }).join('');
+
+  const items = visibleNodes.map(n => {
+    const isSel = session.selectedIds.has(n.id);
+    return `
+      <div data-diagram-node-id="${escapeHtml(n.id)}"
+           style="position:absolute; left:${n.x}px; top:${n.y}px; width:195px; padding:0.55rem 0.7rem; border-radius:12px; cursor:grab; user-select:none;
+                  background:var(--bg-subtle); border:2px solid ${isSel ? 'var(--accent)' : 'var(--border)'}; box-shadow:${isSel ? '0 0 0 3px rgba(197,150,44,0.22)' : 'none'};">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.25rem;">
+          <span class="badge">${escapeHtml(n.period || `Етап ${(Number(n.generation) || 0) + 1}`)}</span>
+          ${renderNodeActionButtonsHtml(n.id)}
+        </div>
+        <div style="font-weight:700; font-size:0.84rem; margin-top:0.25rem;">${escapeHtml(n.title || n.id)}</div>
+        ${showDetails && n.role ? `<div style="font-size:0.74rem; opacity:0.8; margin-top:0.15rem;">${escapeHtml(n.role)}</div>` : ''}
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div style="position:relative; width:${Math.max(1800, maxX)}px; height:900px; transform:translate(${session.panX}px, ${session.panY}px) scale(${session.zoom}); transform-origin:0 0;">
+      <svg width="${Math.max(1800, maxX)}" height="900" style="position:absolute; inset:0; pointer-events:none;">
+        <line x1="50" y1="${axisY}" x2="${Math.max(1750, maxX - 50)}" y2="${axisY}" stroke="var(--accent)" stroke-width="2.5" opacity="0.8" />
+        ${links}
+        ${ticks}
+      </svg>
+      ${items}
+    </div>
+  `;
+});
+
 CodexDiagramPresenter.registerKind('graph2d', '🕸️ 2D Граф зв’язків', (session) => {
   const visibleNodes = CodexDiagramCore.getVisibleNodes(session);
   const visibleSet = new Set(visibleNodes.map(n => n.id));
@@ -590,30 +684,6 @@ CodexDiagramPresenter.registerKind('story_split', '📜 Сюжет та поді
         <div style="font-size:0.72rem; text-transform:uppercase; opacity:0.75;">Шар / Покоління ${n.generation}</div>
         <div style="font-weight:700; font-size:0.86rem; margin-top:0.15rem;">${escapeHtml(n.title || n.id)}</div>
         ${showDetails && n.period ? `<div style="font-size:0.75rem; margin-top:0.2rem;">⏳ ${escapeHtml(n.period)}</div>` : ''}
-      </div>
-    `;
-  }).join('');
-
-  return `
-    <div style="position:relative; width:1800px; height:1200px; transform:translate(${session.panX}px, ${session.panY}px) scale(${session.zoom}); transform-origin:0 0;">
-      ${items}
-    </div>
-  `;
-});
-
-CodexDiagramPresenter.registerKind('timeline', '⏳ Хронологія', (session) => {
-  const visibleNodes = CodexDiagramCore.getVisibleNodes(session);
-  const showDetails = CodexDiagramCore.shouldShowDetails(session);
-
-  const items = visibleNodes.map(n => {
-    const isSel = session.selectedIds.has(n.id);
-    return `
-      <div data-diagram-node-id="${escapeHtml(n.id)}"
-           style="position:absolute; left:${n.x}px; top:${n.y}px; width:190px; padding:0.55rem 0.7rem; border-radius:10px; cursor:grab; user-select:none;
-                  background:var(--bg-subtle); border:2px solid ${isSel ? 'var(--accent)' : 'var(--border)'};">
-        <span class="badge">${escapeHtml(n.period || `Етап ${n.generation + 1}`)}</span>
-        <div style="font-weight:700; font-size:0.85rem; margin-top:0.25rem;">${escapeHtml(n.title || n.id)}</div>
-        ${showDetails && n.role ? `<div style="font-size:0.74rem; opacity:0.8;">${escapeHtml(n.role)}</div>` : ''}
       </div>
     `;
   }).join('');
