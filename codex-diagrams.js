@@ -327,17 +327,6 @@ CodexDiagramPresenter.layoutTimeline = function layoutTimeline(session, { startX
   });
 };
 
-// Онови _applyKindLayout у CodexDiagramController:
-CodexDiagramController._applyKindLayout = function _applyKindLayout(session) {
-  if (session.kind === 'rings' && typeof CodexDiagramPresenter.layoutRings === 'function') {
-    CodexDiagramPresenter.layoutRings(session);
-  } else if (session.kind === 'timeline' && typeof CodexDiagramPresenter.layoutTimeline === 'function') {
-    CodexDiagramPresenter.layoutTimeline(session);
-  } else {
-    CodexDiagramPresenter.layoutAllGenerations(session);
-  }
-};
-
 // ============================================================================
 // КОНТРОЛЕР ПОДІЙ: ПРЯМЕ РЕДАГУВАННЯ, МУЛЬТИ-ВИБІР ТА СИНХРОНІЗАЦІЯ
 // ============================================================================
@@ -367,6 +356,8 @@ const CodexDiagramController = {
   _applyKindLayout(session) {
     if (session.kind === 'rings' && typeof CodexDiagramPresenter.layoutRings === 'function') {
       CodexDiagramPresenter.layoutRings(session);
+    } else if (session.kind === 'timeline' && typeof CodexDiagramPresenter.layoutTimeline === 'function') {
+      CodexDiagramPresenter.layoutTimeline(session);
     } else {
       CodexDiagramPresenter.layoutAllGenerations(session);
     }
