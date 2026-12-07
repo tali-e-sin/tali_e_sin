@@ -597,8 +597,10 @@ window.openEditCodexModal = (entryId, returnBookId = null) => {
           ⚙️ Системний елемент побудови сайту (фігура / компонент / архетип)
         </label>
       ` : ''}
-      <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
-        <button type="button" class="btn" onclick="openCoordinateShapeEditor(entry.attributes?.shape_model, (m) => { updatedAttrs.shape_model = m; alert('Координати оновлено — натисніть «Зберегти зміни»'); })">📐 Координати фігури</button>
+      <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+        <button type="button" class="btn" id="editOpenCoordEditorBtn">
+          📐 ${entry.attributes?.shape_model ? 'Редагувати фігуру / координати' : '+ Додати фігуру / координати'}
+        </button>
         <button type="submit" class="btn btn-primary">Зберегти зміни</button>
         ${returnBookId
           ? `<button type="button" class="btn" onclick="openBookEditorModal('${returnBookId}')">Скасувати</button>`
@@ -606,6 +608,14 @@ window.openEditCodexModal = (entryId, returnBookId = null) => {
       </div>
     </form>
   `);
+
+  let pendingEditShapeModel = entry.attributes?.shape_model || null;
+  document.getElementById('editOpenCoordEditorBtn').onclick = () => {
+    openCoordinateShapeEditor(pendingEditShapeModel, (updatedModel) => {
+      pendingEditShapeModel = updatedModel;
+      document.getElementById('editOpenCoordEditorBtn').textContent = '✓ Координати фігури оновлено';
+    });
+  };
 
   document.getElementById('editCodexTitle').value = entry.title || '';
   document.getElementById('editCodexDiscipline').value = entry.discipline_id || 'mythology';
@@ -639,6 +649,10 @@ window.openEditCodexModal = (entryId, returnBookId = null) => {
     const cleanUniverse = parseUniverseTags(document.getElementById('editCodexUniverse').value).join(', ');
     const discId = document.getElementById('editCodexDiscipline').value;
     const updatedAttrs = { ...(entry.attributes || {}) };
+
+    if (pendingEditShapeModel) {
+      updatedAttrs.shape_model = pendingEditShapeModel;
+    }
 
     document.querySelectorAll('#editCodexDynamicFields .edit-dyn-attr').forEach(el => {
       updatedAttrs[el.dataset.attrKey] = el.value.trim();
