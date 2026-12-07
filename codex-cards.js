@@ -47,21 +47,42 @@ function mountCodexDiagramInContainer(containerId, rootId, kind = 'tree') {
   CodexDiagramController.mount(containerId, { nodes, edges, kind });
 }
 
+function ensureDiagramRootOptions() {
+  const select = document.getElementById('diagramRootSelect');
+  const entries = state?.codexEntries || [];
+  if (!select || !entries.length) return;
+
+  if (select.options.length <= 1) {
+    const prev = select.value;
+    select.innerHTML = `<option value="">-- Оберіть кореневу сутність --</option>` +
+      entries.map(e => `<option value="${e.id}">${escapeHtml(e.title)} (${escapeHtml(getDisciplineTitle(e))})</option>`).join('');
+    if (prev && entries.some(e => e.id === prev)) select.value = prev;
+  }
+}
+
 function renderCodexDiagram() {
   const canvas = document.getElementById('diagramCanvasArea');
   if (!canvas || !state) return;
 
+  ensureDiagramRootOptions();
+  DiagramRegistry.syncSelectors();
+
   const kind = document.getElementById('diagramTypeSelect')?.value || 'tree';
-  const rootId = document.getElementById('diagramRootSelect')?.value || '';
+  const rootSelect = document.getElementById('diagramRootSelect');
+  let rootId = rootSelect?.value || '';
+
+  if (!rootId && (state.codexEntries || []).length > 0) {
+    rootId = state.codexEntries[0].id;
+    if (rootSelect) rootSelect.value = rootId;
+  }
 
   if (!rootId) {
-    canvas.innerHTML = '<p class="subtitle">Оберіть кореневу сутність у списку вище (або натисніть 🌳 на картці Кодексу), щоб відкрити діаграму.</p>';
+    canvas.innerHTML = '<p class="subtitle">Записів для побудови діаграми поки немає.</p>';
     return;
   }
 
   mountCodexDiagramInContainer('diagramCanvasArea', rootId, kind);
 }
-
 function renderWorkshop2DEditor() {
   const select = document.getElementById('ws2DRootSelect');
   const canvas = document.getElementById('ws2DCanvasArea');
