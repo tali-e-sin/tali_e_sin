@@ -617,12 +617,22 @@ window.openEditCodexModal = (entryId, returnBookId = null) => {
   `);
 
   let pendingEditShapeModel = entry.attributes?.shape_model || null;
-  document.getElementById('editOpenCoordEditorBtn').onclick = () => {
-    openCoordinateShapeEditor(pendingEditShapeModel, (updatedModel) => {
-      pendingEditShapeModel = updatedModel;
-      document.getElementById('editOpenCoordEditorBtn').textContent = '✓ Координати фігури оновлено';
-    });
-  };
+  const editCoordBtn = document.getElementById('editOpenCoordEditorBtn');
+  if (editCoordBtn) {
+    editCoordBtn.onclick = () => {
+      if (typeof window.openCoordinateShapeEditor !== 'function') {
+        alert('Редактор координат фігур тимчасово недоступний.');
+        return;
+      }
+      window.openCoordinateShapeEditor(pendingEditShapeModel, (updatedModel) => {
+        pendingEditShapeModel = updatedModel;
+        const btn = document.getElementById('editOpenCoordEditorBtn');
+        if (btn) {
+          btn.textContent = '✓ Координати фігури оновлено';
+        }
+      });
+    };
+  }
 
   document.getElementById('editCodexTitle').value = entry.title || '';
   document.getElementById('editCodexDiscipline').value = entry.discipline_id || 'mythology';
