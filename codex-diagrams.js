@@ -308,29 +308,150 @@ CodexDiagramPresenter.layoutRings = function layoutRings(session, { centerX = 52
   });
 };
 
-// Додай у CodexDiagramController обробку дій +, ✏️, ✕ та розкладку при перемиканні на 'rings':
-CodexDiagramController.actionHandlers = {
-  add: null,
-  edit: null,
-  delete: null
-};
+// ============================================================================
+// КОНТРОЛЕР ПОДІЙ: ПРЯМЕ РЕДАГУВАННЯ, МУЛЬТИ-ВИБІР ТА СИНХРОНІЗАЦІЯ
+// ============================================================================
+const CodexDiagramController = {
+  sessions: new Map(),
+  dragState: null,
+  actionHandlers: {
+    add: null,
+    edit: null,
+    delete: null
+  },
 
-CodexDiagramController.setActionHandlers = function setActionHandlers(handlers = {}) {
-  this.actionHandlers = {
-    ...this.actionHandlers,
-    ...handlers
-  };
-};
+  setActionHandlers(handlers = {}) {
+    this.actionHandlers = {
+      ...this.actionHandlers,
+      ...handlers
+    };
+  },
 
-CodexDiagramController.triggerNodeAction = function triggerNodeAction(actionName, nodeId) {
-  const handler = this.actionHandlers?.[actionName];
-  if (typeof handler === 'function') {
-    handler(nodeId);
+  triggerNodeAction(actionName, nodeId) {
+    const handler = this.actionHandlers?.[actionName];
+    if (typeof handler === 'function') {
+      handler(nodeId);
+    }
+  },
+
+  _applyKindLayout(session) {
+    if (session.kind === 'rings' && typeof CodexDiagramPresenter.layoutRings === 'function') {
+      CodexDiagramPresenter.layoutRings(session);
+    } else {
+      CodexDiagramPresenter.layoutAllGenerations(session);
+    }
+  },
+
+  mount(containerId, { nodes, edges, kind = 'tree' }) {
+    const resolvedKind = DiagramRegistry.items.has(kind) ? kind : 'tree';
+    const session = CodexDiagramCore.createSession({ nodes, edges, kind: resolvedKind, showAllGenerations: true });
+    this._applyKindLayout(session);
+    this.sessions.set(containerId, session);
+    CodexDiagramPresenter.render(containerId, session);
+    this.bindEvents(containerId);
+    return session;
+  },
+
+  switchKind(containerId, nextKind) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    session.kind = nextKind;
+    DiagramRegistry.syncSelectors(nextKind);
+    this._applyKindLayout(session);
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  toggleAllGenerations(containerId) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    session.showAllGenerations = !session.showAllGenerations;
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  autoLayout(containerId) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    this._applyKindLayout(session);
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  adjustZoom(containerId, delta) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    session.zoom = Math.max(0.3, Math.min(2.2, Number(((session.zoom || 1) + delta).toFixed(2))));
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  fit(containerId) {
+    const session = this.sessions.get(containerId);
+    const host = document.getElementById(containerId);
+    if (!session || !host) return;
+    CodexDiagramPresenter.fitToViewport(session, host.clientWidth || 900, 480);
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  clearSelection(containerId) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    CodexDiagramCore.clearSelection(session);
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  async savePositions(containerId) {
+    const session = this.sessions.get(containerId);
+    if (!session) return;
+    await CodexDiagramCore.persistPositions(session, async () => {
+      if (typeof refresh === 'function') await refresh();
+    });
+    CodexDiagramPresenter.render(containerId, session);
+  },
+
+  bindEvents(containerId) {
+    const host = document.getElementById(containerId);
+    if (!host || host.dataset.diagramBound === '1') return;
+    host.dataset.diagramBound = '1';
+
+    host.addEventListener('mousedown', (e) => {
+      const nodeEl = e.target.closest('[data-diagram-node-id]');
+      if (!nodeEl) return;
+      const session = this.sessions.get(containerId);
+      if (!session) return;
+
+      const nodeId = nodeEl.getAttribute('data-diagram-node-id');
+      const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+      CodexDiagramCore.toggleSelectNode(session, nodeId, additive);
+
+      const node = session.nodes.find(n => n.id === String(nodeId));
+      if (node) {
+        this.dragState = {
+          containerId,
+          nodeId: node.id,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origX: node.x,
+          origY: node.y
+        };
+      }
+      CodexDiagramPresenter.render(containerId, session);
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!this.dragState) return;
+      const session = this.sessions.get(this.dragState.containerId);
+      if (!session) return;
+
+      const z = session.zoom || 1;
+      const dx = (e.clientX - this.dragState.startClientX) / z;
+      const dy = (e.clientY - this.dragState.startClientY) / z;
+      CodexDiagramCore.moveSelection(session, this.dragState.nodeId, this.dragState.origX + dx, this.dragState.origY + dy);
+      CodexDiagramPresenter.render(this.dragState.containerId, session);
+    });
+
+    window.addEventListener('mouseup', () => {
+      this.dragState = null;
+    });
   }
 };
-
-// У switchKind та mount викликай CodexDiagramPresenter.layoutRings(session), якщо session.kind === 'rings',
-// а для інших видів — CodexDiagramPresenter.layoutAllGenerations(session).
 
 // ============================================================================
 // ЗАРЕЄСТРОВАНІ ВИДИ ДІАГРАМ
